@@ -891,10 +891,7 @@ try {
   await until(mobilePage, () => window.__mc.target() !== null, undefined, 8_000);
   const mobileTarget = await mobilePage.evaluate(() => window.__mc.target());
   if (mobileTarget) {
-    // A genuine quick tap: down and up in one round trip, so the in-page
-    // elapsed time stays inside the tap window (separate evaluate calls can
-    // drift past it and be correctly treated as a drag, not a tap).
-    await mobilePage.evaluate(
+    const { before, afterCancel, afterTap } = await mobilePage.evaluate(
       (a) => {
         const target = document.elementFromPoint(a.x, a.y) ?? document.body;
         const opts = {
@@ -906,18 +903,34 @@ try {
           cancelable: true,
           isPrimary: true,
         };
+        const getBlock = () => window.__mc.blockAt(a.block.x, a.block.y, a.block.z);
+        const before = getBlock();
+        // Dispatch every pair together so the release is within the tap time limit.
+        target.dispatchEvent(new PointerEvent("pointerdown", opts));
+        target.dispatchEvent(new PointerEvent("pointercancel", opts));
+        const afterCancel = getBlock();
         target.dispatchEvent(new PointerEvent("pointerdown", opts));
         target.dispatchEvent(new PointerEvent("pointerup", opts));
+        return { before, afterCancel, afterTap: getBlock() };
       },
-      { x: 300, y: 300, id: 3 },
+      { x: 300, y: 300, id: 3, block: mobileTarget },
     );
-    await sleep(400);
-    const afterTap = await mobilePage.evaluate(
-      (t) => window.__mc.blockAt(t.x, t.y, t.z),
-      mobileTarget,
+    report(
+      "cancelling a look touch preserves the targeted block",
+      before !== 0 && afterCancel === before,
+      `block ${before} -> ${afterCancel}`,
     );
-    report("tap breaks the targeted block on touch", afterTap === 0, `block is now id ${afterTap}`);
+    report(
+      "tap breaks the targeted block on touch",
+      afterCancel !== 0 && afterTap === 0,
+      `block ${afterCancel} -> ${afterTap}`,
+    );
   } else {
+    report(
+      "cancelling a look touch preserves the targeted block",
+      false,
+      "no target under crosshair",
+    );
     report("tap breaks the targeted block on touch", false, "no target under crosshair");
   }
   await saveScreenshot(mobilePage, "11-mobile-playing.png");
