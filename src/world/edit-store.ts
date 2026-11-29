@@ -1,12 +1,14 @@
 import { BLOCKS, type BlockId } from "./blocks";
 import { Chunk } from "./chunk";
 import { CHUNK_HEIGHT, CHUNK_SIZE, chunkKey, worldToChunk, worldToLocal } from "./coords";
+import { readSave } from "./save-storage";
 
 /** The subset of Storage this store needs — injectable so tests run against
  * a plain in-memory stub instead of a browser's localStorage. */
 export interface KeyValueStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  markCorrupt?(key: string): void;
 }
 
 type SerializedEdits = Record<string, Record<string, number>>;
@@ -116,11 +118,9 @@ export class EditStore {
   }
 
   private load(): void {
-    try {
-      const raw = this.storage?.getItem(this.key);
-      if (!raw) return;
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    readSave(this.storage, this.key, (parsed) => {
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      let valid = true;
       for (const [key, cells] of Object.entries(parsed) as [string, unknown][]) {
         if (
           !/^-?\d+,-?\d+$/.test(key) ||
@@ -128,6 +128,7 @@ export class EditStore {
           typeof cells !== "object" ||
           Array.isArray(cells)
         ) {
+          valid = false;
           continue;
         }
         const chunkEdits = new Map<number, BlockId>();
@@ -142,14 +143,14 @@ export class EditStore {
             Object.hasOwn(BLOCKS, id)
           ) {
             chunkEdits.set(cell, id as BlockId);
+          } else {
+            valid = false;
           }
         }
         if (chunkEdits.size > 0) this.edits.set(key, chunkEdits);
       }
-    } catch {
-      // A corrupt payload silently resets the overlay — losing edits beats
-      // wedging the game on startup forever.
-    }
+      return valid ? true : null;
+    });
   }
 
   private save(): void {

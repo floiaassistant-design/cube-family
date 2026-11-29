@@ -71,13 +71,15 @@ import { Hotbar, sanitizeHotbar } from "./ui/hotbar";
 import { Hud } from "./ui/hud";
 import { Inventory, type InventoryState } from "./ui/inventory";
 import { Menu } from "./ui/menu";
+import { mountSaveWarning } from "./ui/save-warning";
 import { SiegePanel } from "./ui/siege-panel";
 import { gateBreaches } from "./ui/siege-briefing";
 import { isTouchDevice, TouchControls } from "./ui/touch-controls";
 import { BLOCKS, BlockId, isSolid } from "./world/blocks";
 import { CHUNK_HEIGHT, type ChunkCoord, worldToChunk } from "./world/coords";
 import { EditStore, type KeyValueStorage } from "./world/edit-store";
-import { loadPlayerSave, storePlayerSave } from "./world/player-save";
+import { loadPlayerSave, playerSaveKey, storePlayerSave } from "./world/player-save";
+import { readSave, WorldSaveStorage } from "./world/save-storage";
 import { WorldRegistry } from "./world/world-registry";
 import { exportWorldArchive, importWorldArchive } from "./world/world-transfer";
 import { findPleasantSpawn } from "./world/spawn";
@@ -206,23 +208,15 @@ function boot(): void {
     text === null ? NaN : Number.parseInt(text, 10);
   const fromUrl = parseSeed(params.get("seed"));
   const storage = getStorage();
-  const worldRegistry = new WorldRegistry(storage);
-  let fromLast = NaN;
-  try {
-    fromLast = parseSeed(storage?.getItem(LAST_SEED_KEY) ?? null);
-  } catch {
-    // Storage may be blocked by browser or iframe policy.
-  }
+  const saves = new WorldSaveStorage(storage);
+  const worldRegistry = new WorldRegistry(storage, { monitored: saves });
+  const fromLast = parseSeed(saves.getItem(LAST_SEED_KEY));
   const SEED = Number.isFinite(fromUrl)
     ? fromUrl
     : Number.isFinite(fromLast)
       ? fromLast
       : DEFAULT_SEED;
-  try {
-    storage?.setItem(LAST_SEED_KEY, SEED.toString());
-  } catch {
-    // Private browsing: the world just won't be remembered.
-  }
+  saves.setItem(LAST_SEED_KEY, SEED.toString());
 
   const touch = isTouchDevice();
   const cores = navigator.hardwareConcurrency || 4;
@@ -241,6 +235,7 @@ function boot(): void {
   if (langParam === "en" || langParam === "fr") settings.values.language = langParam;
   const t = createTranslator(resolveLocale(settings.values.language, navigator.languages));
   document.documentElement.lang = t.locale;
+  saves.observe(mountSaveWarning(app, t));
   const viewParam = Number.parseInt(params.get("view") ?? "", 10);
   if (Number.isFinite(viewParam)) {
     settings.values.viewDistance = Math.max(2, Math.min(16, viewParam));
@@ -339,8 +334,11 @@ function boot(): void {
     app.appendChild(cpuHand);
   }
 
-  const saved = loadPlayerSave(storage, SEED);
-  const editStore = new EditStore(storage, SEED);
+  const saved = loadPlayerSave(saves, SEED);
+  const editStore = new EditStore(saves, SEED);
+  const playerKey = playerSaveKey(SEED);
+  const editsKey = EditStore.storageKey(SEED);
+  const fortressKey = FortressStore.storageKey(SEED);
   const firstNight = new FirstNight(saved?.firstNight);
   const columnHeight = (x: number, z: number): number => sampleColumn(x, z).terrainHeight;
   let watchersRuin = firstNight.ruin ? new WatchersRuin(firstNight.ruin, columnHeight) : null;
@@ -422,12 +420,9 @@ function boot(): void {
 
   // Per-world local parking; no change to the existing player save format.
   const drillStorageKey = "voxel-world:vehicle:flying-drill:v1:" + SEED.toString();
-  const storedDrill = (() => {
-    try {
-      const raw = storage?.getItem(drillStorageKey);
-      if (!raw) return undefined;
-      const data: unknown = JSON.parse(raw);
-      if (!data || typeof data !== "object") return undefined;
+  const storedDrill =
+    readSave(saves, drillStorageKey, (data) => {
+      if (!data || typeof data !== "object") return null;
       const p = data as Record<string, unknown>;
       if (
         typeof p.x === "number" &&
@@ -442,11 +437,8 @@ function boot(): void {
         p.y < CHUNK_HEIGHT + 48
       )
         return { x: p.x, y: p.y, z: p.z, yaw: p.yaw };
-    } catch {
-      // Invalid or blocked local storage must not prevent game launch.
-    }
-    return undefined;
-  })();
+      return null;
+    }) ?? undefined;
   const drill = new FlyingDrill(world);
   const lampDepth = new Float32Array(LAMP_GRID * LAMP_GRID);
   let drillLampEnabled = true;
@@ -473,7 +465,7 @@ function boot(): void {
   const inventory = new Inventory(app, atlas.canvas, t);
 
   const bag = new Bag(saved?.bag);
-  const fortressStore = new FortressStore(storage, SEED);
+  const fortressStore = new FortressStore(saves, SEED);
   let fortress = fortressStore.read();
   const siegeZombieCap = cpu ? 14 : touch ? 24 : 44;
   let siege: SiegeController | null = fortress
@@ -757,13 +749,8 @@ function boot(): void {
     if (player.currentMount === dragon) dragon.recordParking();
     if (player.currentMount === drill) drill.recordParking();
     const parking = drill.parking;
-    if (parking) {
-      try {
-        storage?.setItem(drillStorageKey, JSON.stringify(parking));
-      } catch {
-        // Storage may be unavailable; gameplay remains in memory.
-      }
-    }
+    saves.retry(playerKey, drillStorageKey);
+    if (parking) saves.setItem(drillStorageKey, JSON.stringify(parking));
     const pose = player.pose();
     const safeReturn =
       player.currentMount === dragon
@@ -771,7 +758,7 @@ function boot(): void {
         : player.currentMount === drill
           ? drill.savedRiderPosition
           : undefined;
-    storePlayerSave(storage, SEED, {
+    storePlayerSave(saves, SEED, {
       ...pose,
       ...(safeReturn ? { ...safeReturn, flying: false } : {}),
       dragon: dragon.parking ?? saved?.dragon,
@@ -1137,9 +1124,7 @@ function boot(): void {
     );
     gateOverlay = new SiegeGateOverlay(site);
     visitFortress();
-    hud.announce(
-      t.locale === "fr" ? "Forteresse construite et enregistrée." : "Fortress built and saved.",
-    );
+    hud.announce(t.locale === "fr" ? "Forteresse construite." : "Fortress built.");
   };
   const shootSiege = (): void => {
     if (!siege || !player.isActive || inventory.isOpen) return;
@@ -1210,7 +1195,10 @@ function boot(): void {
     onRenameWorld: (seed, name) => worldRegistry.rename(seed, name),
     onDeleteWorld: (seed) => worldRegistry.remove(seed, SEED),
     onExportWorld: (seed) => {
-      if (seed === SEED) persist();
+      if (seed === SEED) {
+        persist();
+        if (saves.hasIssue(playerKey, editsKey, fortressKey)) return null;
+      }
       return exportWorldArchive(storage, worldRegistry.get(seed));
     },
     onImportWorld: (contents) => importWorldArchive(storage, worldRegistry, contents),
@@ -1238,9 +1226,11 @@ function boot(): void {
       window.location.href = url.toString();
     },
     onResetWorld: () => {
+      saves.retry();
+      if (saves.hasIssue(editsKey, fortressKey)) return;
       editStore.clear();
       fortressStore.clear();
-      window.location.reload();
+      if (!saves.hasIssue(editsKey, fortressKey)) window.location.reload();
     },
   });
 
@@ -1926,9 +1916,10 @@ function boot(): void {
       );
     }
 
-    if (time - lastSave > SAVE_INTERVAL_MS && player.isActive) {
+    if (time - lastSave > SAVE_INTERVAL_MS && (player.isActive || saves.hasPendingWrites)) {
       lastSave = time;
-      persist();
+      if (player.isActive) persist();
+      else saves.retry();
     }
 
     hud.frame(time, {

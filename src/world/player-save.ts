@@ -2,6 +2,7 @@ import type { DragonParking } from "../game/dragon";
 import { isHandEquipment, type HandEquipment } from "../game/items";
 import { CHUNK_HEIGHT } from "./coords";
 import type { KeyValueStorage } from "./edit-store";
+import { readSave } from "./save-storage";
 
 /** Where the player was, which way they were looking, what time it was
  * and what was on their hotbar — saved per world so coming back picks up
@@ -48,10 +49,9 @@ export function playerSaveKey(seed: number): string {
 }
 
 export function loadPlayerSave(storage: KeyValueStorage | null, seed: number): PlayerSave | null {
-  try {
-    const raw = storage?.getItem(playerSaveKey(seed));
-    if (!raw) return null;
-    const p = JSON.parse(raw) as Partial<Record<keyof PlayerSave, unknown>>;
+  return readSave(storage, playerSaveKey(seed), (value) => {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    const p = value as Partial<Record<keyof PlayerSave, unknown>>;
     if (!finite(p.x) || !finite(p.y) || !finite(p.z) || !finite(p.yaw) || !finite(p.pitch)) {
       return null;
     }
@@ -78,9 +78,7 @@ export function loadPlayerSave(storage: KeyValueStorage | null, seed: number): P
       ...(p.wildlife === undefined ? {} : { wildlife: p.wildlife }),
       dragon: readDragon(p.dragon),
     };
-  } catch {
-    return null; // a corrupt save just means a fresh start
-  }
+  });
 }
 
 export function storePlayerSave(

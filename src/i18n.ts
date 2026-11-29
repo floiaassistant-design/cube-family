@@ -25,6 +25,10 @@ const EN = {
   worldDelete: "Delete",
   worldDeleteConfirm: "Tap again to permanently delete this save",
   worldSaveFailed: "Unable to save this change. Check your browser's storage.",
+  saveBlocked: "Browser storage is unavailable. Changes may be lost when you leave the game.",
+  saveCorrupt: "Part of this save could not be read. The original data is protected from autosave.",
+  saveFailed: "Some changes could not be saved. Keep this tab open while the game retries.",
+  saveFull: "Browser storage is full. Keep this tab open and free up space so the game can retry.",
   worldCreate: "Create a world",
   worldOptionalSeed: "Seed (optional, random if blank)",
   worldCreateFailed: "Name required, seed already used or storage unavailable.",
@@ -209,6 +213,14 @@ const FR: Record<TextKey, string> = {
   worldDelete: "Supprimer",
   worldDeleteConfirm: "Retouchez pour supprimer définitivement cette sauvegarde",
   worldSaveFailed: "Impossible d'enregistrer. Vérifiez le stockage du navigateur.",
+  saveBlocked:
+    "Le stockage du navigateur est inaccessible. Tes changements risquent d’être perdus en quittant le jeu.",
+  saveCorrupt:
+    "Une partie de la sauvegarde est illisible. La sauvegarde automatique préserve les données d’origine.",
+  saveFailed:
+    "Certains changements n’ont pas été enregistrés. Garde cet onglet ouvert pendant que le jeu réessaie.",
+  saveFull:
+    "Le stockage du navigateur est plein. Garde cet onglet ouvert et libère de la place pour réessayer.",
   worldCreate: "Créer un monde",
   worldOptionalSeed: "Graine (facultative, aléatoire sinon)",
   worldCreateFailed: "Nom manquant, graine déjà utilisée ou stockage indisponible.",

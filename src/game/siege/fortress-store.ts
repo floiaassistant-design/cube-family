@@ -1,5 +1,6 @@
 import { CHUNK_HEIGHT } from "../../world/coords";
 import type { KeyValueStorage } from "../../world/edit-store";
+import { readSave } from "../../world/save-storage";
 import { SEA_LEVEL, type ColumnProfile } from "../../world/terrain";
 import { FORTRESS_CLEARANCE, FORTRESS_SIZE, type FortressLocation } from "./fortress";
 
@@ -10,14 +11,15 @@ export class FortressStore {
 
   constructor(storage: KeyValueStorage | null, seed: number) {
     this.storage = storage;
-    this.key = `voxel-world:fortress:v1:${seed.toString()}`;
+    this.key = FortressStore.storageKey(seed);
+  }
+
+  static storageKey(seed: number): string {
+    return `voxel-world:fortress:v1:${seed.toString()}`;
   }
 
   read(): FortressLocation | null {
-    try {
-      const raw = this.storage?.getItem(this.key);
-      if (!raw) return null;
-      const data: unknown = JSON.parse(raw);
+    return readSave(this.storage, this.key, (data) => {
       if (!data || typeof data !== "object" || Array.isArray(data)) return null;
       const location = data as Record<string, unknown>;
       if (
@@ -39,9 +41,7 @@ export class FortressStore {
         return null;
       if (location.layout === "ravine") return { x, z, y, layout: "ravine" };
       return location.layout === undefined ? { x, z, y } : null;
-    } catch {
-      return null;
-    }
+    });
   }
 
   write(site: FortressLocation): void {

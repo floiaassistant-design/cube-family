@@ -1788,11 +1788,67 @@ try {
   }
   await library.browserContext().close();
 
+  const saveErrors = await openPage("save-errors", pageUrl(991294, "quality=low&view=3"));
+  await saveErrors.waitForFunction(() => Boolean(window.__mc));
+  const fullWarning = await saveErrors.evaluate(() => {
+    const setItem = window.Storage.prototype.setItem;
+    window.Storage.prototype.setItem = function (key, value) {
+      if (key === "voxel-world:edits:v2:991294") {
+        throw new window.DOMException("test quota", "QuotaExceededError");
+      }
+      return setItem.call(this, key, value);
+    };
+    window.restoreTestStorage = () => (window.Storage.prototype.setItem = setItem);
+    window.__mc.setBlock(0, 70, 0, 1, true);
+    const warning = document.querySelector("#world-save-warning");
+    return !warning?.hidden && warning?.textContent.includes("storage is full");
+  });
+  report("a failed block save shows a visible storage-full warning", fullWarning);
+  await saveErrors.click("#world-button");
+  const staleExportRejected = await saveErrors.evaluate(() => {
+    const actions = document.querySelectorAll(".world-card.current .world-actions button");
+    [...actions].find((button) => button.textContent.includes("Export"))?.click();
+    return document.querySelector(".world-feedback")?.textContent.includes("Cannot export");
+  });
+  report("export rejects a stale copy of the active world", staleExportRejected);
+  await saveErrors.evaluate(() => window.restoreTestStorage());
+  const retried = await until(saveErrors, () => {
+    const raw = window.localStorage.getItem("voxel-world:edits:v2:991294");
+    return (
+      Boolean(
+        raw && Object.values(JSON.parse(raw)).some((cells) => Object.values(cells).includes(1)),
+      ) && document.querySelector("#world-save-warning")?.hidden
+    );
+  });
+  report("pending block changes save after storage recovers and the warning clears", retried);
+  await saveErrors.browserContext().close();
+
+  const corrupt = await openPage(
+    "corrupt-save",
+    pageUrl(991295, "quality=low&view=3"),
+    { width: 1280, height: 720 },
+    () => window.localStorage.setItem("voxel-world:player:v2:991295", "{incomplete"),
+  );
+  await corrupt.waitForFunction(() => Boolean(window.__mc));
+  await corrupt.click("#world-button");
+  const preserved = await corrupt.evaluate(() => {
+    const actions = document.querySelectorAll(".world-card.current .world-actions button");
+    [...actions].find((button) => button.textContent.includes("Export"))?.click();
+    const warning = document.querySelector("#world-save-warning");
+    return (
+      !warning?.hidden &&
+      warning?.textContent.includes("could not be read") &&
+      window.localStorage.getItem("voxel-world:player:v2:991295") === "{incomplete"
+    );
+  });
+  report("an unreadable player save is reported and preserved during an attempted save", preserved);
+  await corrupt.browserContext().close();
+
   // Boot the real production build with local storage denied by the browser.
   // Only the test build should expose the debug API used above.
   const production = await openPage(
     "production",
-    `${PRODUCTION_URL}?seed=606&quality=low&view=4`,
+    `${PRODUCTION_URL}?seed=606&quality=low&view=4&lang=en`,
     { width: 800, height: 600, hasTouch: true, isMobile: true },
     () => {
       Object.defineProperty(window, "localStorage", {
@@ -1811,6 +1867,19 @@ try {
   );
   const hasDebug = await production.evaluate(() => "__mc" in window);
   report("production is playable with local storage denied", productionStarted);
+  const blockedWarning = await production.evaluate(() => {
+    const warning = document.querySelector("#world-save-warning");
+    const pause = document.querySelector(".touch-pause")?.getBoundingClientRect();
+    const bounds = warning?.getBoundingClientRect();
+    return (
+      !warning?.hidden &&
+      warning?.textContent.includes("storage is unavailable") &&
+      bounds?.left >= 0 &&
+      bounds?.right <= window.innerWidth &&
+      bounds?.top > pause?.bottom
+    );
+  });
+  report("the storage warning fits on touch without covering pause", blockedWarning);
   report("production does not expose the debug API", !hasDebug);
   await production.browserContext().close();
 
