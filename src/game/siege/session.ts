@@ -19,6 +19,13 @@ export type SiegePhase = "idle" | "preparation" | "wave" | "intermission" | "vic
 export type ZombieVariant = "normal" | "runner" | "armored" | "boss";
 export const TITAN_HEIGHT = 4.25;
 export const TITAN_TARGET_RADIUS = 1.35;
+export const SIEGE_PREPARATION_SECONDS = 20;
+export const SIEGE_INTERMISSION_SECONDS = 25;
+export const RAVINE_RETREAT_SECONDS = 9;
+
+export function isSiegeShopPhase(phase: SiegePhase): boolean {
+  return phase === "preparation" || phase === "intermission";
+}
 
 export interface SiegeZombie {
   readonly kind: "siege-zombie";
@@ -49,9 +56,11 @@ export interface SiegeReport {
   readonly crystal: number;
   readonly maxCrystal: number;
   readonly kills: number;
+  readonly repairCredits: number;
   readonly pending: number;
   readonly arrows: number;
   readonly timer: number;
+  readonly retreatSeconds: number;
   readonly armory: ArmoryState;
   readonly front: typeof SIEGE_FRONT;
   readonly outerGate: GateHealth;
@@ -82,6 +91,8 @@ export class SiegeController {
   private nextSpawn = 0;
   private crystal = 600;
   private kills = 0;
+  private repairCredits = 0;
+  private retreatTime = 0;
   private arrows = 32;
   private lastMelee = -1;
   private lastArrow = -1;
@@ -117,9 +128,11 @@ export class SiegeController {
       crystal: this.crystal,
       maxCrystal: 600,
       kills: this.kills,
+      repairCredits: this.repairCredits,
       pending: Math.max(0, this.budget - this.spawned) + this.enemies.size,
       arrows: this.arrows,
       timer: Math.ceil(this.clock),
+      retreatSeconds: Math.ceil(this.retreatTime),
       armory: this.armory.state,
       front: SIEGE_FRONT,
       outerGate: { health: this.gateHealth.outer, maxHealth: OUTER_GATE_MAX_HEALTH },
@@ -139,11 +152,13 @@ export class SiegeController {
     this.totalWaves = options.waves;
     this.currentDifficulty = options.difficulty;
     this.wave = 0;
-    this.clock = 20;
+    this.clock = SIEGE_PREPARATION_SECONDS;
     this.spawned = 0;
     this.budget = 0;
     this.crystal = 600;
     this.kills = 0;
+    this.repairCredits = 0;
+    this.retreatTime = 0;
     this.arrows = 32;
     this.armory.reset();
     this.gateHealth.outer = OUTER_GATE_MAX_HEALTH;
@@ -159,12 +174,13 @@ export class SiegeController {
     this.phase = "idle";
     this.enemies.clear();
     this.clock = 0;
+    this.retreatTime = 0;
     this.armory.reset();
   }
 
   /** A purchase is local to this run and only allowed before/between waves. */
   buy(item: ArmoryPurchase): boolean {
-    if (this.phase !== "preparation" && this.phase !== "intermission") return false;
+    if (!isSiegeShopPhase(this.phase)) return false;
     const result = this.armory.buy(item, this.arrows);
     if (!result.success) return false;
     this.arrows = result.arrows;
@@ -224,9 +240,13 @@ export class SiegeController {
   update(dt: number): void {
     if (!this.active) return;
     const step = Math.max(0, Math.min(dt, 0.1));
-    if (this.phase === "preparation" || this.phase === "intermission") {
+    if (isSiegeShopPhase(this.phase)) {
       this.clock -= step;
       if (this.clock <= 0) this.beginWave();
+      return;
+    }
+    if (this.retreatTime > 0) {
+      this.retreatTime = Math.max(0, this.retreatTime - step);
       return;
     }
     this.clock += step;
@@ -260,6 +280,14 @@ export class SiegeController {
           const force = enemy.variant === "boss" ? 20 : enemy.variant === "armored" ? 8 : 6;
           this.gateHealth[gate] = Math.max(0, this.gateHealth[gate] - force);
           enemy.attackClock = 1.05;
+          if (this.site.layout === "ravine" && this.gateHealth[gate] === 0) {
+            this.retreatTime = RAVINE_RETREAT_SECONDS;
+            for (const resting of this.enemies.values()) {
+              resting.moving = false;
+              resting.attacking = false;
+            }
+            break;
+          }
         }
         continue;
       }
@@ -291,7 +319,7 @@ export class SiegeController {
       if (this.wave >= this.totalWaves) this.phase = "victory";
       else {
         this.phase = "intermission";
-        this.clock = 25; // Give families time to shop between waves.
+        this.clock = SIEGE_INTERMISSION_SECONDS;
       }
     }
   }
@@ -368,8 +396,9 @@ export class SiegeController {
 
   /** A simple shared-resource repair between waves. */
   repair(): boolean {
-    if (this.phase !== "intermission" || this.kills < 5 || this.crystal >= 600) return false;
-    this.kills -= 5;
+    if (this.phase !== "intermission" || this.repairCredits < 5 || this.crystal >= 600)
+      return false;
+    this.repairCredits -= 5;
     this.crystal = Math.min(600, this.crystal + 90);
     return true;
   }
@@ -379,6 +408,7 @@ export class SiegeController {
     if (enemy.health > 0) return;
     this.enemies.delete(enemy.id);
     this.kills++;
+    this.repairCredits++;
     this.armory.awardKill(enemy.variant);
   }
 }

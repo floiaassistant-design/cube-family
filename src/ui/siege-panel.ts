@@ -1,7 +1,8 @@
-import type { SiegeReport } from "../game/siege/session";
+import { isSiegeShopPhase, type SiegeReport } from "../game/siege/session";
 import type { ArmoryPurchase } from "../game/siege/armory";
 import { SiegeArmoryPanel } from "./siege-armory-panel";
-import { ravineDefenseLine } from "./siege-briefing";
+import { ravineDefenseLine, siegeResultText } from "./siege-briefing";
+import { SiegeResultPanel } from "./siege-result-panel";
 
 export interface SiegePanelCallbacks {
   readonly build: () => void;
@@ -11,6 +12,8 @@ export interface SiegePanelCallbacks {
   readonly shoot: () => void;
   readonly repair: () => void;
   readonly buy: (item: ArmoryPurchase) => void;
+  readonly openArmory: () => void;
+  readonly dismissDialog: () => void;
 }
 
 export interface SiegePanelState {
@@ -18,6 +21,7 @@ export interface SiegePanelState {
   readonly playing: boolean;
   readonly hasFortress: boolean;
   readonly nearby: boolean;
+  readonly canUseControls: boolean;
   readonly report: SiegeReport | null;
 }
 
@@ -34,10 +38,18 @@ export class SiegePanel {
   private readonly repairButton: HTMLButtonElement;
   private readonly armoryButton: HTMLButtonElement;
   private readonly armoryPanel: SiegeArmoryPanel;
+  private readonly resultPanel: SiegeResultPanel;
   private readonly french: boolean;
+  private readonly touch: boolean;
 
-  constructor(parent: HTMLElement, callbacks: SiegePanelCallbacks, french: boolean) {
+  constructor(
+    parent: HTMLElement,
+    callbacks: SiegePanelCallbacks,
+    french: boolean,
+    touch: boolean,
+  ) {
     this.french = french;
+    this.touch = touch;
     this.root = document.createElement("div");
     this.root.id = "siege-panel";
     this.root.setAttribute("aria-label", french ? "Défense de forteresse" : "Fortress defense");
@@ -65,17 +77,18 @@ export class SiegePanel {
       french ? "Lancer les vagues (N)" : "Start waves (N)",
       callbacks.start,
     );
+    this.startButton.dataset.action = "start";
     this.stopButton = button(french ? "Arrêter (X)" : "Stop (X)", callbacks.stop);
     this.shootButton = button(french ? "Tirer (G)" : "Fire (G)", callbacks.shoot);
     this.repairButton = button(
       french ? "Réparer (H) : 5 éliminations" : "Repair (H): 5 kills",
       callbacks.repair,
     );
-    this.armoryPanel = new SiegeArmoryPanel(callbacks.buy, french);
-    this.armoryButton = button(french ? "Armurerie" : "Armory", () => {
-      this.armoryPanel.toggle();
-      this.armoryButton.setAttribute("aria-expanded", this.armoryPanel.isOpen.toString());
-    });
+    this.armoryPanel = new SiegeArmoryPanel(callbacks.buy, callbacks.dismissDialog, french);
+    this.resultPanel = new SiegeResultPanel(callbacks.start, callbacks.dismissDialog, french);
+    const armory = french ? "Armurerie" : "Armory";
+    this.armoryButton = button(touch ? armory : `${armory} (U)`, callbacks.openArmory);
+    this.armoryButton.className = "siege-armory-button";
     this.armoryButton.setAttribute("aria-controls", "siege-armory");
     this.armoryButton.setAttribute("aria-expanded", "false");
     this.root.append(
@@ -85,23 +98,46 @@ export class SiegePanel {
       this.visitButton,
       this.startButton,
       this.armoryButton,
-      this.armoryPanel.root,
       this.shootButton,
       this.repairButton,
       this.stopButton,
     );
     this.root.hidden = true;
-    parent.append(this.root);
+    parent.append(this.root, this.armoryPanel.root, this.resultPanel.root);
+  }
+
+  get isArmoryOpen(): boolean {
+    return this.armoryPanel.isOpen;
+  }
+
+  get isResultOpen(): boolean {
+    return this.resultPanel.root.open;
+  }
+
+  get isDialogOpen(): boolean {
+    return this.isArmoryOpen || this.isResultOpen;
+  }
+
+  openArmory(report: SiegeReport): void {
+    this.armoryPanel.open(report);
+    this.armoryButton.setAttribute("aria-expanded", "true");
+  }
+
+  openResult(report: SiegeReport): void {
+    this.resultPanel.open(report);
+  }
+
+  closeDialog(): void {
+    this.armoryPanel.close();
+    this.armoryButton.setAttribute("aria-expanded", "false");
+    this.resultPanel.root.close();
   }
 
   update(state: SiegePanelState): void {
-    const { report, playing, nearby, creative, hasFortress } = state;
+    const { report, playing, nearby, creative, hasFortress, canUseControls } = state;
     const show = playing && (hasFortress || creative);
     if (this.root.hidden === show) this.root.hidden = !show;
-    if (!show) {
-      this.armoryPanel.close();
-      return;
-    }
+    if (!show) return;
     const legacy = hasFortress && report && !report.keepGate;
     const title = legacy
       ? this.french
@@ -111,23 +147,27 @@ export class SiegePanel {
         ? "Forteresse des Hautes Gorges"
         : "High Gorge Fortress";
     if (this.title.textContent !== title) this.title.textContent = title;
-    const active =
-      report?.phase === "preparation" ||
-      report?.phase === "wave" ||
-      report?.phase === "intermission";
+    const shopPhase = report ? isSiegeShopPhase(report.phase) : false;
+    const active = report?.phase === "wave" || shopPhase;
+    const finished = report?.phase === "victory" || report?.phase === "defeat";
     this.buildButton.hidden = hasFortress || !creative;
     this.visitButton.hidden = !hasFortress || nearby || active;
-    this.startButton.hidden = !hasFortress || !nearby || active;
+    this.startButton.hidden = !hasFortress || !canUseControls || active;
+    const startLabel = finished
+      ? this.french
+        ? "Rejouer (N)"
+        : "Play again (N)"
+      : this.french
+        ? "Lancer les vagues (N)"
+        : "Start waves (N)";
+    if (this.startButton.textContent !== startLabel) this.startButton.textContent = startLabel;
     this.stopButton.hidden = !active;
-    this.armoryButton.hidden = !hasFortress || !nearby;
-    const shopPhase = report?.phase === "preparation" || report?.phase === "intermission";
-    if (!hasFortress || !nearby || report?.phase === "wave") this.armoryPanel.close();
-    this.armoryPanel.update(report, shopPhase);
-    this.armoryButton.setAttribute("aria-expanded", this.armoryPanel.isOpen.toString());
+    this.armoryButton.hidden = !canUseControls || !shopPhase;
+    if (this.isArmoryOpen && report) this.armoryPanel.update(report);
     this.shootButton.hidden = report?.phase !== "wave";
     this.repairButton.hidden = report?.phase !== "intermission";
     this.repairButton.disabled =
-      !report || report.kills < 5 || report.crystal === report.maxCrystal;
+      !report || report.repairCredits < 5 || report.crystal === report.maxCrystal;
 
     let status: string;
     if (!hasFortress) {
@@ -137,13 +177,8 @@ export class SiegePanel {
     } else if (!report || report.phase === "idle") {
       status = this.french ? "Arène prête · 1 joueur" : "Arena ready · 1 player";
     } else if (report.phase === "victory" || report.phase === "defeat") {
-      status = this.french
-        ? report.phase === "victory"
-          ? "Victoire ! Tous les assauts repoussés."
-          : "Défaite : le cristal est détruit."
-        : report.phase === "victory"
-          ? "Victory! Siege repelled."
-          : "Defeat: crystal destroyed.";
+      const { title, details } = siegeResultText(report, this.french);
+      status = `${title} · ${details}`;
     } else {
       const phase =
         report.phase === "preparation"
@@ -152,7 +187,7 @@ export class SiegePanel {
             : "Preparation"
           : report.phase === "intermission"
             ? this.french
-              ? "Réparation"
+              ? "Entre les vagues"
               : "Intermission"
             : this.french
               ? "Assaut"
@@ -161,7 +196,7 @@ export class SiegePanel {
       if (report.phase !== "wave") status += ` · ${report.timer.toString()}s`;
       else status += ` · ${report.pending.toString()} ${this.french ? "restants" : "remaining"}`;
     }
-    if (report && hasFortress) {
+    if (report && active) {
       status += this.french
         ? ` · ${report.armory.coins} pièces`
         : ` · ${report.armory.coins} coins`;
@@ -175,17 +210,17 @@ export class SiegePanel {
       const intact = (health: number): string =>
         health > 0 ? health.toString() : this.french ? "brisée" : "breached";
       if (report.keepGate) {
+        if (report.retreatSeconds > 0) {
+          status += this.french
+            ? ` · Repli : ${report.retreatSeconds} s`
+            : ` · Fall back: ${report.retreatSeconds} s`;
+        }
         status += ` · ${ravineDefenseLine(report, this.french)}`;
       } else {
         status += ` · ${gateLabel} · ${this.french ? "Ext" : "Outer"} ${intact(report.outerGate.health)}/${report.outerGate.maxHealth} · ${this.french ? "Int" : "Inner"} ${intact(report.innerGate.health)}/${report.innerGate.maxHealth}`;
       }
     }
-    // The browser captures the mouse in first-person mode. The panel is
-    // clickable with a mouse only after the player frees the cursor using M.
-    // Keyboard N works directly during play; touch controls need no M.
-    if (!window.matchMedia("(pointer: coarse)").matches) {
-      status += this.french ? " · M : souris, N : lancer" : " · M: mouse, N: start";
-    }
+    if (!this.touch && !active) status += this.french ? " · M : souris" : " · M: mouse";
     if (this.reportText.textContent !== status) this.reportText.textContent = status;
   }
 }

@@ -48,3 +48,16 @@ export function ravineDefenseLine(report: SiegeReport, french: boolean): string 
   }
   return french ? "4/4 Défends le cristal" : "4/4 Defend the crystal";
 }
+
+export function siegeResultText(report: SiegeReport, french: boolean) {
+  const won = report.phase === "victory";
+  return french
+    ? {
+        title: won ? "Victoire !" : "Le cristal est détruit",
+        details: `Vague ${report.wave}/${report.totalWaves} · Cristal ${report.crystal}/${report.maxCrystal} PV · ${report.kills} éliminations`,
+      }
+    : {
+        title: won ? "Victory!" : "The crystal was destroyed",
+        details: `Wave ${report.wave}/${report.totalWaves} · Crystal ${report.crystal}/${report.maxCrystal} HP · ${report.kills} kills`,
+      };
+}

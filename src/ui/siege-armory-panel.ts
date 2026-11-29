@@ -12,21 +12,29 @@ const NAMES: Record<ArmoryPurchase, readonly [string, string]> = {
 /** Local, collapsible store for the fortress event. All pricing and
  * purchase conditions are owned by the armory game module. */
 export class SiegeArmoryPanel {
-  readonly root: HTMLDivElement;
+  readonly root: HTMLDialogElement;
   private readonly summary: HTMLDivElement;
   private readonly rows = new Map<ArmoryPurchase, HTMLButtonElement>();
   private readonly french: boolean;
-  private expanded = false;
 
-  constructor(onBuy: (item: ArmoryPurchase) => void, french: boolean) {
+  constructor(onBuy: (item: ArmoryPurchase) => void, onDismiss: () => void, french: boolean) {
     this.french = french;
-    this.root = document.createElement("div");
+    this.root = document.createElement("dialog");
     this.root.id = "siege-armory";
-    this.root.setAttribute("aria-label", french ? "Boutique du siège" : "Siege shop");
-    this.root.hidden = true;
+    this.root.setAttribute("aria-labelledby", "siege-armory-title");
+    this.root.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      onDismiss();
+    });
+    const title = document.createElement("h2");
+    title.id = "siege-armory-title";
+    title.textContent = french ? "Armurerie" : "Armory";
     this.summary = document.createElement("div");
     this.summary.className = "siege-shop-summary";
-    this.root.append(this.summary);
+    this.summary.setAttribute("role", "status");
+    const offers = document.createElement("div");
+    offers.className = "siege-shop-offers";
+    this.root.append(title, this.summary, offers);
 
     for (const item of ARMORY_ITEMS) {
       const button = document.createElement("button");
@@ -40,41 +48,40 @@ export class SiegeArmoryPanel {
         onBuy(item);
       });
       this.rows.set(item, button);
-      this.root.append(button);
+      offers.append(button);
     }
+    const resume = document.createElement("button");
+    resume.type = "button";
+    resume.className = "btn primary siege-shop-resume";
+    resume.textContent = french ? "Reprendre la défense" : "Return to defense";
+    resume.addEventListener("click", onDismiss);
+    this.root.append(resume);
   }
 
   get isOpen(): boolean {
-    return this.expanded;
+    return this.root.open;
   }
 
-  toggle(): void {
-    this.expanded = !this.expanded;
-    this.root.hidden = !this.expanded;
+  open(report: SiegeReport): void {
+    this.update(report);
+    this.root.showModal();
   }
 
   close(): void {
-    this.expanded = false;
-    this.root.hidden = true;
+    this.root.close();
   }
 
-  update(report: SiegeReport | null, canPurchase: boolean): void {
-    if (!this.expanded) return;
-    if (!report) {
-      this.summary.textContent = this.french
-        ? "Lance une partie pour acheter."
-        : "Start a siege to buy.";
-    } else {
-      const { coins, swordTier, bowTier } = report.armory;
-      this.summary.textContent = this.french
-        ? `Pièces : ${coins} · Épée niv. ${swordTier} · Arc niv. ${bowTier}`
-        : `Coins: ${coins} · Sword Lv. ${swordTier} · Bow Lv. ${bowTier}`;
-    }
+  update(report: SiegeReport): void {
+    const { coins, swordTier, bowTier } = report.armory;
+    const summary = this.french
+      ? `${coins} pièces · ${report.arrows} flèches · Épée niv. ${swordTier} · Arc niv. ${bowTier}`
+      : `${coins} coins · ${report.arrows} arrows · Sword Lv. ${swordTier} · Bow Lv. ${bowTier}`;
+    if (this.summary.textContent !== summary) this.summary.textContent = summary;
 
     for (const item of ARMORY_ITEMS) {
       const button = this.rows.get(item);
       if (!button) continue;
-      const price = report ? armoryPrice(report.armory, item, report.arrows) : null;
+      const price = armoryPrice(report.armory, item, report.arrows);
       const label = NAMES[item][this.french ? 0 : 1];
       const unavailable = price === null;
       const suffix = unavailable
@@ -84,7 +91,7 @@ export class SiegeArmoryPanel {
         : `${price} ${this.french ? "pièces" : "coins"}`;
       const next = `${label} — ${suffix}`;
       if (button.textContent !== next) button.textContent = next;
-      button.disabled = !canPurchase || unavailable || !report || report.armory.coins < price;
+      button.disabled = unavailable || coins < price;
     }
   }
 }
