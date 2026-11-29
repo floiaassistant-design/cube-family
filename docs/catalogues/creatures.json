@@ -32,12 +32,16 @@
     },
     {
       "id": "siege-zombie",
-      "name": "Zombie de siège (mini-jeu des Cinq Bastions)",
+      "name": "Zombie de siège (défense de forteresse)",
       "kind": "night_monster",
       "status": "integrated_in_code",
       "asset_id": null,
-      "source_files": ["src/game/siege/session.ts", "src/render/siege-zombie-model.ts"],
-      "notes": "Ennemi exclusif à l'événement de défense en mode Libre. Troupes ordinaires construites en code et Titan V2 pour le boss. Distinct du zombie mineur de l'Aventure."
+      "source_files": [
+        "src/game/siege/session.ts",
+        "src/game/siege/defender-combat.ts",
+        "src/render/siege-zombie-model.ts"
+      ],
+      "notes": "Ennemi exclusif à l’événement de défense en mode Libre. Les zombies attaquent un défenseur proche et à portée de vue. Une partie de la horde et les coureurs peuvent le poursuivre. Les flèches restent plantées sur les survivants."
     },
     {
       "id": "zombie-mineur",
@@ -73,7 +77,7 @@
       "status": "integrated_in_code",
       "asset_id": "titan-zombie-siege",
       "source_files": ["src/game/siege/session.ts", "src/render/asset-creature-model.ts"],
-      "notes": "Boss des vagues 5 et finale de la forteresse. Modèle V2 d'environ 4,25 blocs en jeu pour traverser les portes de 6 blocs. Le Titan attaque les portes et le cristal. Idle, Walk et Smash sont joués pendant le siège."
+      "notes": "Boss des vagues 5 et finale de la forteresse. Modèle V2 d’environ 4,25 blocs en jeu pour traverser les portes de 6 blocs. Le Titan attaque les portes, le cristal et le défenseur à portée. Son recul est réduit. Idle, Walk et Smash sont joués pendant le siège."
     }
   ]
 }

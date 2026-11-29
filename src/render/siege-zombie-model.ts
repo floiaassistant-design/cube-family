@@ -52,8 +52,9 @@ export class SiegeZombieModel extends CreatureModel {
     this.breastplate.visible = armored;
     this.root.scale.setScalar(creature.variant === "boss" ? 1.32 : 1);
     const walk = Math.sin(time * 7 + phase) * gait;
+    const strike = creature.attacking ? (1 + Math.cos(time * 10 + phase)) * 0.27 : 0;
     for (const [index, arm] of this.arms.entries()) {
-      arm.rotation.x = -0.75 + walk * (index ? 0.25 : -0.25);
+      arm.rotation.x = -0.75 - strike + walk * (index ? 0.25 : -0.25);
     }
     for (const [index, leg] of this.legs.entries()) {
       leg.rotation.x = walk * (index ? -0.5 : 0.5);

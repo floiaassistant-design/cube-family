@@ -6,12 +6,30 @@ import { CHUNK_HEIGHT } from "../../world/coords";
 import { createFortressBlueprint, siegePath } from "./fortress";
 import { findFortressSite, FortressStore } from "./fortress-store";
 import { MAX_SIEGE_ZOMBIES, SiegeController } from "./session";
+import { bodyArrow } from "./arrows";
+import type { SiegeArena } from "./defender-combat";
 
 const site = { x: 128, z: -64, y: 62 } as const;
 const at = (x: number, y: number, z: number) =>
   createFortressBlueprint(site).find(
     (b) => b.x === site.x + x && b.y === site.y + y && b.z === site.z + z,
   )?.id;
+
+function firstAssault() {
+  const session = new SiegeController(site, () => site.y);
+  session.start({ waves: 5, difficulty: "easy" });
+  while (session.zombies.length === 0) session.update(0.1);
+  const [enemy] = session.zombies;
+  if (!enemy) throw new Error("Expected the first enemy");
+  return { session, enemy };
+}
+
+const flatArena: SiegeArena = {
+  defender: { x: 0, y: 200, z: 0 },
+  clear: () => true,
+  stand: (_x, _z, y) => y,
+  wallDistance: () => null,
+};
 
 describe("five-bastion fortress", () => {
   it("builds distinct stone corner bastions and a fifth gatehouse", () => {
@@ -177,18 +195,71 @@ describe("solo zombie defense", () => {
     expect(session.repair()).toBe(false);
   });
 
-  it("an arrow consumes ammunition, hits visible zombies and cannot be spammed", () => {
-    const session = new SiegeController(site, () => 60);
-    session.start({ waves: 5, difficulty: "easy" });
-    for (let i = 0; i < 210; i++) session.update(0.1);
-    const enemy = session.zombies[0];
-    if (!enemy) throw new Error("Expected a spawned zombie");
+  it("draws, flies, lodges, and causes a small recoil without allowing spam", () => {
+    const { session, enemy } = firstAssault();
     const origin = { x: enemy.position.x, y: enemy.position.y + 0.95, z: enemy.position.z - 5 };
     const direction = { x: 0, y: 0, z: 1 };
-    expect(session.shoot(origin, direction, 2, () => true)).toBe(true);
+    expect(session.shoot(origin, direction, 2)).toBe(true);
     expect(session.report.arrows).toBe(55);
-    expect(session.shoot(origin, direction, 2.1, () => true)).toBe(false);
+    expect(session.shoot(origin, direction, 2.1)).toBe(false);
     expect(session.report.arrows).toBe(55);
-    expect(enemy.health).toBeLessThan(enemy.maxHealth);
+    session.update(0.1, flatArena);
+    expect(session.bowPose.draw).toBeGreaterThan(0);
+    expect(session.flyingArrows).toHaveLength(0);
+    expect(enemy.health).toBe(enemy.maxHealth);
+    session.update(0.1, flatArena);
+    expect(session.bowPose.release).toBe(1);
+    expect(session.flyingArrows).toHaveLength(1);
+    session.update(0.1, flatArena);
+    const z = enemy.position.z;
+    session.update(0.1, flatArena);
+    expect(enemy.health).toBe(enemy.maxHealth - 4);
+    expect(enemy.flinch).toBeGreaterThan(0);
+    expect(enemy.position.z).toBeCloseTo(z + 0.42);
+    expect(session.flyingArrows).toHaveLength(0);
+    const [stuck] = enemy.stuckArrows;
+    if (!stuck) throw new Error("Expected an arrow in the zombie");
+    const tip = bodyArrow(enemy, stuck).tip;
+    enemy.position = { ...enemy.position, x: enemy.position.x + 1 };
+    expect(bodyArrow(enemy, stuck).tip.x).toBeCloseTo(tip.x + 1);
+    session.stop();
+    expect(session.zombies).toHaveLength(0);
+    expect(session.flyingArrows).toHaveLength(0);
+  });
+
+  it("stops an arrow at a wall before it can damage the enemy behind it", () => {
+    const { session, enemy } = firstAssault();
+    const origin = { x: enemy.position.x, y: enemy.position.y + 0.95, z: enemy.position.z - 5 };
+    const arena = { ...flatArena, wallDistance: () => 1.5 };
+    expect(session.shoot(origin, { x: 0, y: 0, z: 1 }, 2)).toBe(true);
+    for (let frame = 0; frame < 5; frame++) session.update(0.1, arena);
+    expect(enemy.health).toBe(enemy.maxHealth);
+    expect(enemy.stuckArrows).toHaveLength(0);
+    expect(session.flyingArrows).toHaveLength(0);
+  });
+
+  it("chases and hurts an exposed defender, respects cover, and ends the run if overwhelmed", () => {
+    const { session, enemy } = firstAssault();
+    const defender = { ...enemy.position, x: enemy.position.x + 3.5 };
+    const arena = { ...flatArena, defender };
+    const x = enemy.position.x;
+    session.update(0.1, arena);
+    expect(enemy.position.x).toBeGreaterThan(x);
+    Object.assign(defender, enemy.position);
+    session.update(0.1, { ...arena, clear: () => false });
+    expect(session.report.defenderHealth).toBe(20);
+    session.update(0.1, arena);
+    expect(session.report.defenderHealth).toBe(18);
+    expect(enemy.attacking).toBe(true);
+    session.update(0.1, arena);
+    expect(session.report.defenderHealth).toBe(18);
+    for (let tick = 0; tick < 170 && session.active; tick++) session.update(0.1, arena);
+    expect(session.report).toMatchObject({
+      phase: "defeat",
+      defeatReason: "defender",
+      crystal: 600,
+    });
+    session.start();
+    expect(session.report).toMatchObject({ defenderHealth: 20, defeatReason: null });
   });
 });

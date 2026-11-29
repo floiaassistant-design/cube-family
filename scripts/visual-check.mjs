@@ -1777,6 +1777,53 @@ try {
           savedFortress,
         );
         report("Play again resets the siege, keeps the world, and reopens preparation", replayed);
+        await fortressPage.click("#siege-armory .siege-shop-resume");
+        const combat = await fortressPage.evaluate(() => {
+          window.__mc.advanceSiege(21);
+          const enemy = window.__mc.siegeFight().enemy;
+          if (!enemy) return null;
+          const { x, y, z } = enemy.position;
+          for (let bx = Math.floor(x) - 1; bx <= Math.floor(x) + 1; bx++) {
+            for (let bz = Math.floor(z) - 5; bz <= Math.floor(z) + 1; bz++) {
+              for (let by = Math.floor(y); by <= Math.floor(y) + 2; by++) {
+                window.__mc.setBlock(bx, by, bz, 0);
+              }
+            }
+          }
+          window.__mc.teleport(x, y, z - 4, Math.PI, Math.atan2(-0.67, 4));
+          window.dispatchEvent(new window.KeyboardEvent("keydown", { code: "KeyG", key: "g" }));
+          window.__mc.advanceSiege(0.1);
+          const drawn = window.__mc.siegeFight().draw > 0;
+          window.__mc.advanceSiege(0.1);
+          const flown = window.__mc.siegeFight().flying === 1;
+          window.__mc.advanceSiege(0.2);
+          const impact = window.__mc.siegeFight().enemy;
+          return {
+            drawn,
+            flown,
+            impact: impact?.health < enemy.health && impact.stuck === 1 && impact.flinch > 0,
+          };
+        });
+        const bowRendered = await until(
+          fortressPage,
+          () => window.__mc.siegeFight().bowVisible && window.__mc.siegeFight().rendered > 0,
+        );
+        report(
+          "the bow draws and releases a rendered arrow that lodges in a recoiling zombie",
+          Boolean(combat?.drawn && combat.flown && combat.impact && bowRendered),
+          JSON.stringify(combat),
+        );
+        const attacked = await fortressPage.evaluate(() => {
+          const enemy = window.__mc.siegeFight().enemy;
+          if (!enemy) return false;
+          const before = window.__mc.siege();
+          const { x, y, z } = enemy.position;
+          window.__mc.teleport(x, y, z - 0.6, Math.PI, 0);
+          window.__mc.advanceSiege(0.7);
+          const after = window.__mc.siege();
+          return after.defenderHealth < before.defenderHealth && after.crystal === before.crystal;
+        });
+        report("a nearby zombie hits the defender while crystal health stays the same", attacked);
       }
     }
     // Reuse the same saved fort on a touch viewport with native browser taps.
@@ -1824,6 +1871,20 @@ try {
       report(
         "the visible armory button opens the shop on a portrait tablet",
         await until(fortressPage, () => document.querySelector("#siege-armory")?.open),
+      );
+      await fortressPage.tap("#siege-armory .siege-shop-resume");
+      await fortressPage.evaluate(() => window.__mc.advanceSiege(21));
+      const arrowsBefore = await fortressPage.evaluate(() => window.__mc.siege()?.arrows);
+      await fortressPage.waitForSelector('#siege-panel [data-action="shoot"]', { visible: true });
+      await fortressPage.tap('#siege-panel [data-action="shoot"]');
+      report(
+        "the tablet fire button uses the visible siege bow and spends one arrow",
+        await until(
+          fortressPage,
+          (arrows) =>
+            window.__mc.siegeFight().bowVisible && window.__mc.siege()?.arrows === arrows - 1,
+          arrowsBefore,
+        ),
       );
     }
   }

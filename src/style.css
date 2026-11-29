@@ -1136,6 +1136,32 @@ kbd {
 }
 
 /* Fortress event controls: reachable with mouse, touch and keyboard. */
+#siege-bow {
+  position: absolute;
+  right: max(5vw, env(safe-area-inset-right));
+  bottom: max(13vh, env(safe-area-inset-bottom));
+  width: clamp(105px, 22vw, 205px);
+  height: auto;
+  pointer-events: none;
+  z-index: 4;
+}
+#siege-arrows,
+#app.siege-hurt::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 3;
+}
+#siege-bow[hidden],
+#siege-arrows[hidden] {
+  display: none;
+}
+#app.siege-hurt::after {
+  content: "";
+  box-shadow: inset 0 0 54px rgba(225, 67, 58, 0.52);
+}
 #siege-panel {
   position: fixed;
   top: max(72px, env(safe-area-inset-top));

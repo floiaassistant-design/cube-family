@@ -1,4 +1,12 @@
 import type { Vec3 } from "../../player/physics";
+import { lodgeArrow, SiegeArrows, type StuckArrow, type VisibleArrow } from "./arrows";
+import {
+  DEFENDER_HIT_INTERVAL,
+  engageDefender,
+  MAX_DEFENDER_HEALTH,
+  recoilFromArrow,
+  type SiegeArena,
+} from "./defender-combat";
 import { SiegeArmory, type ArmoryPurchase, type ArmoryState } from "./armory";
 import type { FortressLocation, SiegeRoute } from "./fortress";
 import {
@@ -17,8 +25,7 @@ import { RAVINE_APPROACH_Z, RAVINE_GATES, ravineGroundOffset } from "./ravine-la
 export { MAX_SIEGE_ZOMBIES } from "./assault";
 export type SiegePhase = "idle" | "preparation" | "wave" | "intermission" | "victory" | "defeat";
 export type ZombieVariant = "normal" | "runner" | "armored" | "boss";
-export const TITAN_HEIGHT = 4.25;
-export const TITAN_TARGET_RADIUS = 1.35;
+export { TITAN_HEIGHT, TITAN_TARGET_RADIUS } from "./arrows";
 export const SIEGE_PREPARATION_SECONDS = 20;
 export const SIEGE_INTERMISSION_SECONDS = 25;
 export const RAVINE_RETREAT_SECONDS = 9;
@@ -36,6 +43,10 @@ export interface SiegeZombie {
   readonly variant: ZombieVariant;
   moving: boolean;
   attacking?: boolean;
+  facing: number;
+  flinch: number;
+  readonly hunts: boolean;
+  readonly stuckArrows: StuckArrow[];
   route: SiegeRoute;
   readonly lane: number;
   readonly spread: number;
@@ -55,6 +66,9 @@ export interface SiegeReport {
   readonly totalWaves: number;
   readonly crystal: number;
   readonly maxCrystal: number;
+  readonly defenderHealth: number;
+  readonly maxDefenderHealth: number;
+  readonly defeatReason: "crystal" | "defender" | null;
   readonly kills: number;
   readonly repairCredits: number;
   readonly pending: number;
@@ -77,6 +91,7 @@ export class SiegeController {
     SiegeZombie & { readonly path: readonly SiegeWaypoint[] }
   >();
   private readonly armory = new SiegeArmory();
+  private readonly projectiles = new SiegeArrows();
   private readonly maxActiveZombies: number;
   private readonly gateHealth: Record<SiegeGateId, number> = {
     outer: OUTER_GATE_MAX_HEALTH,
@@ -90,6 +105,9 @@ export class SiegeController {
   private spawned = 0;
   private nextSpawn = 0;
   private crystal = 600;
+  private defenderHealth = MAX_DEFENDER_HEALTH;
+  private defenderRecovery = 0;
+  private defeatReason: SiegeReport["defeatReason"] = null;
   private kills = 0;
   private repairCredits = 0;
   private retreatTime = 0;
@@ -120,6 +138,14 @@ export class SiegeController {
     return [...this.enemies.values()];
   }
 
+  get flyingArrows(): readonly VisibleArrow[] {
+    return this.projectiles.flying;
+  }
+
+  get bowPose(): { readonly draw: number; readonly release: number } {
+    return { draw: this.projectiles.draw, release: this.projectiles.release };
+  }
+
   get report(): SiegeReport {
     return {
       phase: this.phase,
@@ -127,6 +153,9 @@ export class SiegeController {
       totalWaves: this.totalWaves,
       crystal: this.crystal,
       maxCrystal: 600,
+      defenderHealth: this.defenderHealth,
+      maxDefenderHealth: MAX_DEFENDER_HEALTH,
+      defeatReason: this.defeatReason,
       kills: this.kills,
       repairCredits: this.repairCredits,
       pending: Math.max(0, this.budget - this.spawned) + this.enemies.size,
@@ -156,6 +185,9 @@ export class SiegeController {
     this.spawned = 0;
     this.budget = 0;
     this.crystal = 600;
+    this.defenderHealth = MAX_DEFENDER_HEALTH;
+    this.defenderRecovery = 0;
+    this.defeatReason = null;
     this.kills = 0;
     this.repairCredits = 0;
     this.retreatTime = 0;
@@ -168,11 +200,13 @@ export class SiegeController {
     this.lastMelee = -1;
     this.sequence = 0;
     this.enemies.clear();
+    this.projectiles.clear();
   }
 
   stop(): void {
     this.phase = "idle";
     this.enemies.clear();
+    this.projectiles.clear();
     this.clock = 0;
     this.retreatTime = 0;
     this.armory.reset();
@@ -218,7 +252,7 @@ export class SiegeController {
     const { x, z } = firstPoint;
     const maxHealth =
       variant === "boss" ? 35 : variant === "armored" ? 12 : variant === "runner" ? 5 : 8;
-    const id = `siege:${(this.sequence++).toString()}`;
+    const id = `siege:${this.sequence.toString()}`;
     this.enemies.set(id, {
       id,
       kind: "siege-zombie",
@@ -227,17 +261,22 @@ export class SiegeController {
       variant,
       position: { x, y: this.sampler(x, z) + 1, z },
       moving: false,
+      facing: 0,
+      flinch: 0,
+      hunts: this.sequence % 3 === 0 || variant === "runner",
+      stuckArrows: [],
       route,
       ...formation,
       path,
       waypoint: 1,
       attackClock: 0,
     });
+    this.sequence++;
     this.spawned++;
   }
 
   /** Non-blocking fixed-budget enemies, no edits to the permanent voxel world. */
-  update(dt: number): void {
+  update(dt: number, arena?: SiegeArena): void {
     if (!this.active) return;
     const step = Math.max(0, Math.min(dt, 0.1));
     if (isSiegeShopPhase(this.phase)) {
@@ -245,6 +284,22 @@ export class SiegeController {
       if (this.clock <= 0) this.beginWave();
       return;
     }
+    const released = this.projectiles.update(
+      step,
+      this.enemies,
+      arena?.wallDistance,
+      (enemy, shot, damage) => {
+        this.damage(enemy, damage);
+        if (enemy.health > 0) {
+          lodgeArrow(enemy, shot);
+          recoilFromArrow(enemy, shot.direction, arena);
+        }
+        arena?.arrowSound?.("hit");
+      },
+    );
+    if (released) arena?.arrowSound?.("release");
+    this.defenderRecovery = Math.max(0, this.defenderRecovery - step);
+    for (const enemy of this.enemies.values()) enemy.flinch = Math.max(0, enemy.flinch - step);
     if (this.retreatTime > 0) {
       this.retreatTime = Math.max(0, this.retreatTime - step);
       return;
@@ -260,11 +315,22 @@ export class SiegeController {
       this.nextSpawn = 0.2;
     }
     for (const enemy of this.enemies.values()) {
+      if (enemy.flinch > 0) continue;
+      const pace = enemy.variant === "runner" ? 2.2 : enemy.variant === "boss" ? 0.85 : 1.35;
+      enemy.attackClock = Math.max(0, enemy.attackClock - step);
+      const contact = arena ? engageDefender(enemy, arena, step, pace) : null;
+      if (contact !== null) {
+        if (contact > 0 && this.defenderRecovery === 0) {
+          this.defenderHealth = Math.max(0, this.defenderHealth - contact);
+          this.defenderRecovery = DEFENDER_HIT_INTERVAL;
+          if (this.defenderHealth === 0) break;
+        }
+        continue;
+      }
       const target = enemy.path[enemy.waypoint];
       if (!target) {
         enemy.moving = false;
         enemy.attacking = true;
-        enemy.attackClock -= step;
         if (enemy.attackClock <= 0) {
           enemy.attackClock = 1.3;
           this.crystal = Math.max(0, this.crystal - (enemy.variant === "boss" ? 22 : 9));
@@ -275,7 +341,6 @@ export class SiegeController {
       if (gate && this.gateHealth[gate] > 0) {
         enemy.moving = false;
         enemy.attacking = true;
-        enemy.attackClock -= step;
         if (enemy.attackClock <= 0) {
           const force = enemy.variant === "boss" ? 20 : enemy.variant === "armored" ? 8 : 6;
           this.gateHealth[gate] = Math.max(0, this.gateHealth[gate] - force);
@@ -294,8 +359,8 @@ export class SiegeController {
       const dx = target.x - enemy.position.x;
       const dz = target.z - enemy.position.z;
       const distance = Math.hypot(dx, dz);
-      const speed =
-        (enemy.variant === "runner" ? 2.2 : enemy.variant === "boss" ? 0.85 : 1.35) * step;
+      const speed = pace * step;
+      if (distance > 0.01) enemy.facing = Math.atan2(dx, dz);
       if (distance <= speed + 0.05) {
         enemy.position = {
           x: target.x,
@@ -311,15 +376,19 @@ export class SiegeController {
       enemy.moving = true;
       enemy.attacking = false;
     }
-    if (this.crystal <= 0) {
+    if (this.crystal <= 0 || this.defenderHealth <= 0) {
       this.phase = "defeat";
+      this.defeatReason = this.defenderHealth <= 0 ? "defender" : "crystal";
       this.enemies.clear();
+      this.projectiles.clear();
     } else if (this.spawned >= this.budget && this.enemies.size === 0) {
       this.armory.awardWave();
+      this.projectiles.clear();
       if (this.wave >= this.totalWaves) this.phase = "victory";
       else {
         this.phase = "intermission";
         this.clock = SIEGE_INTERMISSION_SECONDS;
+        this.defenderHealth = Math.min(MAX_DEFENDER_HEALTH, this.defenderHealth + 4);
       }
     }
   }
@@ -351,46 +420,17 @@ export class SiegeController {
     return true;
   }
 
-  /** Virtual arrow: the same aim works from mouse, gamepad and touch. */
-  shoot(
-    origin: Vec3,
-    direction: Vec3,
-    now: number,
-    clear: (from: Vec3, to: Vec3) => boolean,
-  ): boolean {
+  /** Spend the ammunition once, when the bow begins drawing. */
+  shoot(origin: Vec3, direction: Vec3, now: number): boolean {
     if (
       this.phase !== "wave" ||
       now - this.lastArrow < this.armory.state.bowCooldown ||
-      this.arrows <= 0
+      this.arrows <= 0 ||
+      !this.projectiles.queue(origin, direction, this.armory.state.bowDamage)
     )
       return false;
     this.lastArrow = now;
     this.arrows--;
-    const unit = Math.hypot(direction.x, direction.y, direction.z);
-    if (unit < 0.1) return true;
-    let selected: SiegeZombie | null = null;
-    let nearest = 34;
-    for (const enemy of this.enemies.values()) {
-      const center = {
-        x: enemy.position.x,
-        y: enemy.position.y + (enemy.variant === "boss" ? TITAN_HEIGHT * 0.5 : 0.95),
-        z: enemy.position.z,
-      };
-      const dx = center.x - origin.x;
-      const dy = center.y - origin.y;
-      const dz = center.z - origin.z;
-      const dot = (dx * direction.x + dy * direction.y + dz * direction.z) / unit;
-      if (dot <= 0 || dot >= nearest) continue;
-      const miss = dx * dx + dy * dy + dz * dz - dot * dot;
-      if (
-        miss > (enemy.variant === "boss" ? TITAN_TARGET_RADIUS : 0.56) ** 2 ||
-        !clear(origin, center)
-      )
-        continue;
-      selected = enemy;
-      nearest = dot;
-    }
-    if (selected) this.damage(selected, this.armory.state.bowDamage);
     return true;
   }
 

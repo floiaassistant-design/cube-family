@@ -80,6 +80,7 @@ export class SiegePanel {
     this.startButton.dataset.action = "start";
     this.stopButton = button(french ? "Arrêter (X)" : "Stop (X)", callbacks.stop);
     this.shootButton = button(french ? "Tirer (G)" : "Fire (G)", callbacks.shoot);
+    this.shootButton.dataset.action = "shoot";
     this.repairButton = button(
       french ? "Réparer (H) : 5 éliminations" : "Repair (H): 5 kills",
       callbacks.repair,
@@ -198,8 +199,8 @@ export class SiegePanel {
     }
     if (report && active) {
       status += this.french
-        ? ` · ${report.armory.coins} pièces`
-        : ` · ${report.armory.coins} coins`;
+        ? ` · Toi ${report.defenderHealth}/${report.maxDefenderHealth} PV · ${report.armory.coins} pièces`
+        : ` · You ${report.defenderHealth}/${report.maxDefenderHealth} HP · ${report.armory.coins} coins`;
     }
     if (
       report?.phase === "wave" ||
