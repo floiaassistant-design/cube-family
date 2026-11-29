@@ -1606,24 +1606,8 @@ try {
     report("the fortress survives a reload in the same free world", persisted);
     await fortressPage.click("#play-button");
     await until(fortressPage, () => window.__mc.mode() !== "idle", undefined, 10000);
-    // Desktop uses pointer lock for camera steering. Press M to free the
-    // cursor before interacting with the siege panel.
-    await fortressPage.keyboard.press("KeyM");
-    const pointerUnlocked = await until(
-      fortressPage,
-      () => document.pointerLockElement === null && window.__mc.mode() !== "idle",
-      undefined,
-      10000,
-    );
-    const canStart = await until(
-      fortressPage,
-      () =>
-        window.__mc.mode() !== "idle" &&
-        document.querySelector("#siege-panel button:nth-of-type(3)")?.hidden === false,
-      undefined,
-      10000,
-    );
-    if (pointerUnlocked && canStart) await fortressPage.click("#siege-panel button:nth-of-type(3)");
+    // Starting via the normal shortcut opens the shop even with the mouse captured.
+    await fortressPage.keyboard.press("KeyN");
     const siegeStarted = await until(
       fortressPage,
       () => window.__mc.siege()?.phase === "preparation",
@@ -1634,7 +1618,7 @@ try {
       const raw = window.localStorage.getItem("voxel-world:fortress:v1:2026");
       const site = raw ? JSON.parse(raw) : null;
       const position = window.__mc.position();
-      const start = document.querySelector("#siege-panel button:nth-of-type(3)");
+      const start = document.querySelector('#siege-panel [data-action="start"]');
       return {
         mode: window.__mc.mode(),
         phase: window.__mc.siege()?.phase,
@@ -1670,11 +1654,11 @@ try {
         10000,
       );
       report("all three raised gates close and the first defense line is shown", closedSiegeGates);
-      await fortressPage.click('#siege-panel button[aria-controls="siege-armory"]');
       const shopVisible = await until(
         fortressPage,
         () =>
-          document.querySelector("#siege-armory")?.hidden === false &&
+          document.querySelector("#siege-armory")?.open === true &&
+          window.document.pointerLockElement === null &&
           document.querySelectorAll("#siege-armory [data-offer]").length === 5 &&
           window.__mc.siege()?.armory.coins === 100,
       );
@@ -1688,9 +1672,73 @@ try {
         );
         report("buying a siege sword spends coins and increases its rank", purchased);
       }
-      await fortressPage.keyboard.press("KeyX");
-      const stopped = await until(fortressPage, () => window.__mc.siege()?.phase === "idle");
-      const restoredGate = await until(fortressPage, () => {
+      const shoppingPaused = await fortressPage.evaluate(() => {
+        const before = window.__mc.siege()?.timer;
+        window.__mc.advanceSiege(30);
+        return (
+          window.__mc.siege()?.phase === "preparation" && window.__mc.siege()?.timer === before
+        );
+      });
+      report("the siege clock waits while the armory is open", shoppingPaused);
+      await fortressPage.click("#siege-armory .siege-shop-resume");
+      await fortressPage.keyboard.press("KeyU");
+      const reopened = await until(
+        fortressPage,
+        () => document.querySelector("#siege-armory")?.open,
+      );
+      report("U reopens the armory without freeing the mouse with M", reopened);
+      if (reopened) await fortressPage.click("#siege-armory .siege-shop-resume");
+      await fortressPage.evaluate(() => window.__mc.advanceSiege(65, true));
+      const betweenWaves = await until(
+        fortressPage,
+        () =>
+          window.__mc.siege()?.phase === "intermission" &&
+          document.querySelector("#siege-armory")?.open === true,
+      );
+      report("winning the first wave opens the armory between waves", betweenWaves);
+      if (betweenWaves) {
+        const beforeArrows = await fortressPage.evaluate(() => window.__mc.siege()?.arrows);
+        await fortressPage.click('#siege-armory [data-offer="arrows"]');
+        const boughtArrows = await until(
+          fortressPage,
+          (before) => window.__mc.siege()?.arrows === before + 32,
+          beforeArrows,
+        );
+        report("arrows can be bought between waves", boughtArrows);
+        await fortressPage.click("#siege-armory .siege-shop-resume");
+      }
+      await fortressPage.evaluate(() => {
+        for (let tick = 0; tick < 1600; tick++) {
+          window.__mc.advanceSiege(0.1);
+          if (window.__mc.siege()?.retreatSeconds > 0) break;
+        }
+      });
+      const retreatVisible = await until(
+        fortressPage,
+        () => {
+          const summary = document.querySelector("#siege-panel .siege-status")?.textContent;
+          return summary?.includes("Fall back:") && summary.includes("2/4 Middle bastion");
+        },
+        undefined,
+        10000,
+      );
+      report(
+        "the first breach shows the retreat timer and names the next defense line",
+        retreatVisible,
+      );
+      await fortressPage.evaluate(() => window.__mc.advanceSiege(240));
+      const resultsVisible = await until(fortressPage, () => {
+        const summary = document.querySelector("#siege-result-details")?.textContent;
+        return (
+          window.__mc.siege()?.phase === "defeat" &&
+          document.querySelector("#siege-result")?.open &&
+          summary?.includes("Wave 2/10") &&
+          summary.includes("Crystal 0/600 HP") &&
+          window.__mc.siege()?.kills === 28
+        );
+      });
+      report("defeat opens a recap with wave, crystal health and kills", resultsVisible);
+      const restoredGates = await until(fortressPage, () => {
         const raw = window.localStorage.getItem("voxel-world:fortress:v1:2026");
         if (!raw) return false;
         const site = JSON.parse(raw);
@@ -1700,18 +1748,83 @@ try {
           window.__mc.blockAt(site.x + 47, site.y + 9, site.z + 44) === 0
         );
       });
-      report("stopping the siege opens all three gates without permanent damage", restoredGate);
-      await fortressPage.keyboard.press("KeyN");
-      const restarted = await until(
+      report("finishing the siege opens all three gates without permanent damage", restoredGates);
+      if (resultsVisible) {
+        const savedFortress = await fortressPage.evaluate(() => ({
+          fortress: window.localStorage.getItem("voxel-world:fortress:v1:2026"),
+          edits: window.localStorage.getItem("voxel-world:edits:v2:2026"),
+        }));
+        await fortressPage.click('#siege-result [data-action="replay"]');
+        const replayed = await until(
+          fortressPage,
+          ({ fortress, edits }) => {
+            const r = window.__mc.siege();
+            return (
+              window.__mc.seed === 2026 &&
+              r?.phase === "preparation" &&
+              r.wave === 0 &&
+              r.crystal === r.maxCrystal &&
+              r.keepGate?.health === r.keepGate?.maxHealth &&
+              r.armory.coins === 100 &&
+              r.armory.swordTier === 0 &&
+              r.arrows === 32 &&
+              document.querySelector("#siege-result")?.open === false &&
+              document.querySelector("#siege-armory")?.open === true &&
+              window.localStorage.getItem("voxel-world:fortress:v1:2026") === fortress &&
+              window.localStorage.getItem("voxel-world:edits:v2:2026") === edits
+            );
+          },
+          savedFortress,
+        );
+        report("Play again resets the siege, keeps the world, and reopens preparation", replayed);
+      }
+    }
+    // Reuse the same saved fort on a touch viewport with native browser taps.
+    await fortressPage.setViewport({
+      width: 844,
+      height: 390,
+      deviceScaleFactor: 1,
+      isMobile: true,
+      hasTouch: true,
+      isLandscape: true,
+    });
+    await fortressPage.reload({ waitUntil: "domcontentloaded" });
+    await waitForWorld(fortressPage, 9);
+    await inspectDefenseLines();
+    await fortressPage.tap("#play-button");
+    await fortressPage.waitForSelector('#siege-panel [data-action="start"]', { visible: true });
+    await fortressPage.tap('#siege-panel [data-action="start"]');
+    const touchShop = await until(fortressPage, () => {
+      const dialog = document.querySelector("#siege-armory");
+      const bounds = dialog?.getBoundingClientRect();
+      return dialog?.open && bounds?.top >= 0 && bounds?.bottom <= window.innerHeight;
+    });
+    report("the armory fits and opens with touch on a landscape phone", touchShop);
+    if (touchShop) {
+      await fortressPage.tap('#siege-armory [data-offer="sword"]');
+      await fortressPage.tap("#siege-armory .siege-shop-resume");
+      const touchPurchase = await until(
         fortressPage,
-        () => window.__mc.siege()?.phase === "preparation",
+        () =>
+          window.__mc.siege()?.armory.swordTier === 1 &&
+          document.querySelector("#siege-armory")?.open === false,
       );
-      report("keyboard controls can stop and restart the fortress waves", stopped && restarted);
-      const freshShop = await fortressPage.evaluate(() => {
-        const report = window.__mc.siege();
-        return report?.armory.coins === 100 && report?.armory.swordTier === 0;
+      report("touch buys an upgrade and returns to the siege", touchPurchase);
+      await fortressPage.setViewport({
+        width: 768,
+        height: 1024,
+        deviceScaleFactor: 1,
+        isMobile: true,
+        hasTouch: true,
       });
-      report("a new siege run resets only temporary shop purchases", freshShop);
+      await fortressPage.waitForSelector('#siege-panel [aria-controls="siege-armory"]', {
+        visible: true,
+      });
+      await fortressPage.tap('#siege-panel [aria-controls="siege-armory"]');
+      report(
+        "the visible armory button opens the shop on a portrait tablet",
+        await until(fortressPage, () => document.querySelector("#siege-armory")?.open),
+      );
     }
   }
   await fortressPage.browserContext().close();

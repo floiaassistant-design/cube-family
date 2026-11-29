@@ -14,7 +14,12 @@ import {
   fortressVisit,
   ravineGroundOffset,
 } from "./ravine-layout";
-import { SiegeController, TITAN_HEIGHT, TITAN_TARGET_RADIUS } from "./session";
+import {
+  RAVINE_RETREAT_SECONDS,
+  SiegeController,
+  TITAN_HEIGHT,
+  TITAN_TARGET_RADIUS,
+} from "./session";
 
 const site = { x: -105, z: 111, y: 67, layout: "ravine" } as const;
 
@@ -53,17 +58,28 @@ describe("High Gorge Fortress", () => {
     const siege = new SiegeController(site, () => site.y - 3, 24);
     siege.start();
     const events: string[] = [];
-    for (let i = 0; i < 3500 && events.length < 4; i++) {
+    for (let i = 0; i < 3500 && siege.report.phase !== "defeat"; i++) {
       siege.update(0.1);
       const report = siege.report;
       const { outerGate, innerGate, keepGate } = report;
       if (outerGate.health > 0) expect(innerGate.health).toBe(innerGate.maxHealth);
       if (innerGate.health > 0) expect(keepGate?.health).toBe(keepGate?.maxHealth);
       if (keepGate && keepGate.health > 0) expect(report.crystal).toBe(report.maxCrystal);
-      if (outerGate.health === 0 && !events.includes("outer")) events.push("outer");
-      if (innerGate.health === 0 && !events.includes("inner")) events.push("inner");
-      if (keepGate?.health === 0 && !events.includes("keep")) events.push("keep");
-      if (report.crystal < report.maxCrystal) events.push("crystal");
+      for (const [id, gate] of [
+        ["outer", outerGate],
+        ["inner", innerGate],
+        ["keep", keepGate],
+      ] as const) {
+        if (gate?.health !== 0 || events.includes(id)) continue;
+        events.push(id);
+        expect(report.retreatSeconds).toBe(RAVINE_RETREAT_SECONDS);
+        const positions = siege.zombies.map((enemy) => ({ ...enemy.position }));
+        for (let step = 0; step < (RAVINE_RETREAT_SECONDS - 1) * 10; step++) siege.update(0.1);
+        expect(siege.zombies.map((enemy) => enemy.position)).toEqual(positions);
+        expect(siege.report.crystal).toBe(report.crystal);
+        expect(siege.report.retreatSeconds).toBeLessThanOrEqual(2);
+      }
+      if (report.crystal < report.maxCrystal && !events.includes("crystal")) events.push("crystal");
       for (const zombie of siege.zombies) {
         const z = Math.floor(zombie.position.z) - site.z;
         if (z >= RAVINE_APPROACH_Z)
@@ -71,9 +87,35 @@ describe("High Gorge Fortress", () => {
       }
     }
     expect(events).toEqual(["outer", "inner", "keep", "crystal"]);
-    siege.stop();
+    expect(siege.report).toMatchObject({ phase: "defeat", wave: 1, crystal: 0 });
     siege.start();
     expect(siege.report.keepGate?.health).toBe(RAVINE_GATES.keep.maxHealth);
+    expect(siege.report).toMatchObject({ phase: "preparation", wave: 0, retreatSeconds: 0 });
+  });
+
+  it("can finish ten normal waves with real cooldowns and between-wave purchases", () => {
+    const siege = new SiegeController(site, () => site.y, 24);
+    siege.start();
+    expect(siege.buy("sword")).toBe(true);
+    let lastIntermission = 0;
+    for (let tick = 0; tick < 12_000 && siege.active; tick++) {
+      siege.update(0.1);
+      const now = tick / 10 + 1;
+      const { phase, wave, arrows } = siege.report;
+      if (phase === "intermission" && wave !== lastIntermission) {
+        lastIntermission = wave;
+        expect(siege.buy(wave === 1 ? "bow" : wave <= 4 ? "sword-upgrade" : "arrows")).toBe(
+          wave <= 4 || arrows <= 96,
+        );
+      }
+      const enemy = siege.zombies[0];
+      if (!enemy) continue;
+      siege.melee(enemy, 6, now);
+    }
+    expect(lastIntermission).toBe(9);
+    expect(siege.report).toMatchObject({ phase: "victory", wave: 10, totalWaves: 10 });
+    expect(siege.report.kills).toBe(820);
+    expect(siege.report.crystal).toBeGreaterThan(0);
   });
 
   it("restores the ravine metadata and streams temporary gates independently", () => {

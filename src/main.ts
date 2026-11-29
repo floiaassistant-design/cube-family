@@ -19,7 +19,13 @@ import { fortressVisit } from "./game/siege/ravine-layout";
 import { findFortressSite, FortressStore } from "./game/siege/fortress-store";
 import { SiegeGateOverlay } from "./game/siege/gate-overlay";
 import type { ArmoryPurchase } from "./game/siege/armory";
-import { SiegeController, type SiegeReport, TITAN_TARGET_RADIUS } from "./game/siege/session";
+import {
+  isSiegeShopPhase,
+  SiegeController,
+  type SiegeReport,
+  SIEGE_PREPARATION_SECONDS,
+  TITAN_TARGET_RADIUS,
+} from "./game/siege/session";
 import {
   Bag,
   COPPER_ARMOR,
@@ -160,6 +166,7 @@ declare global {
       /** Stages a test scene; pass record to persist the staged edit. */
       setBlock: (x: number, y: number, z: number, id: number, record?: boolean) => void;
       siege: () => SiegeReport | null;
+      advanceSiege: (seconds: number, defend?: boolean) => void;
     };
   }
 }
@@ -909,7 +916,7 @@ function boot(): void {
   // ---- inventory ----
   const setInventory = (open: boolean): void => {
     if (open === inventory.isOpen) return;
-    if (open && !player.isActive) return;
+    if (open && (!player.isActive || siegePanel.isDialogOpen)) return;
     if (open) inventory.show(inventoryState());
     else inventory.hide();
     interaction.enabled = !open && !player.riding;
@@ -1027,7 +1034,7 @@ function boot(): void {
   // ---- on-screen controls for touch devices ----
   const touchControls = touch
     ? new TouchControls(app, {
-        isActive: () => player.isActive && !inventory.isOpen,
+        isActive: () => player.isActive && !inventory.isOpen && !siegePanel.isDialogOpen,
         onInput: (input) => {
           player.setExternalInput(input);
         },
@@ -1134,31 +1141,49 @@ function boot(): void {
       sound.breakBlock(BlockId.WOOD);
     }
   };
-  const startSiege = (): void => {
-    if (!siege || !player.isActive || player.riding || siege.active || !fortress) return;
-    const distance = Math.hypot(
+  const isNearFortress = (): boolean =>
+    fortress !== null &&
+    Math.hypot(
       player.position.x - (fortress.x + FORTRESS_CENTER),
       player.position.z - (fortress.z + FORTRESS_CENTER),
-    );
-    if (distance > 72) return;
+    ) <= 72;
+
+  const openSiegeArmory = (): boolean => {
+    if (!siege || !player.isActive || inventory.isOpen || player.riding || siegePanel.isDialogOpen)
+      return false;
+    const report = siege.report;
+    if (!isSiegeShopPhase(report.phase) || !isNearFortress()) return false;
+    player.openUi();
+    siegePanel.openArmory(report);
+    return true;
+  };
+  const dismissSiegeDialog = (): void => {
+    if (!siegePanel.isDialogOpen) return;
+    siegePanel.closeDialog();
+    player.closeUi();
+  };
+  const startSiege = (): void => {
+    if (!siege || !player.isActive || inventory.isOpen || player.riding || siege.active) return;
+    if (!siegePanel.isResultOpen && !isNearFortress()) return;
+    const phase = siege.report.phase;
+    if (phase === "victory" || phase === "defeat") {
+      siegePanel.closeDialog();
+      visitFortress();
+    }
     siege.start();
     syncGateVisuals();
+    openSiegeArmory();
     hud.announce(
       t.locale === "fr"
-        ? "Prépare-toi : attaque dans 20 secondes !"
-        : "Get ready: attack in 20 seconds!",
+        ? `Prépare-toi, attaque dans ${SIEGE_PREPARATION_SECONDS} secondes !`
+        : `Get ready, attack in ${SIEGE_PREPARATION_SECONDS} seconds!`,
     );
   };
   const repairSiege = (): void => {
     if (siege?.repair()) hud.announce(t.locale === "fr" ? "Cristal réparé !" : "Crystal repaired!");
   };
   const buySiege = (item: ArmoryPurchase): void => {
-    if (!siege || !fortress || !player.isActive || inventory.isOpen || player.riding) return;
-    const distance = Math.hypot(
-      player.position.x - (fortress.x + FORTRESS_CENTER),
-      player.position.z - (fortress.z + FORTRESS_CENTER),
-    );
-    if (distance > 72 || !siege.buy(item)) return;
+    if (!siegePanel.isArmoryOpen || !isNearFortress() || !siege?.buy(item)) return;
     hud.announce(
       t.locale === "fr" ? "Achat effectué dans l’armurerie." : "Armory purchase complete.",
     );
@@ -1173,9 +1198,39 @@ function boot(): void {
       shoot: shootSiege,
       repair: repairSiege,
       buy: buySiege,
+      openArmory: openSiegeArmory,
+      dismissDialog: dismissSiegeDialog,
     },
     t.locale === "fr",
+    touch,
   );
+
+  const updateSiege = (dt: number): void => {
+    if (
+      !siege?.active ||
+      !fortress ||
+      !player.isActive ||
+      inventory.isOpen ||
+      siegePanel.isDialogOpen ||
+      document.hidden
+    )
+      return;
+    const before = siege.report;
+    siege.update(dt);
+    const report = siege.report;
+    for (const breach of gateBreaches(before, report, t.locale === "fr")) {
+      const { x, y, z } = siegeGateCenter(fortress, breach.id);
+      sound.breakBlock(BlockId.PLANKS);
+      particles?.burst(x, y, z, BlockId.WOOD);
+      hud.announce(breach.text);
+    }
+    if (report.phase === before.phase) return;
+    if (report.phase === "intermission") openSiegeArmory();
+    if (report.phase === "victory" || report.phase === "defeat") {
+      player.openUi();
+      siegePanel.openResult(report);
+    }
+  };
 
   // ---- menu and settings ----
   const menu = new Menu(menuRoot, settings, {
@@ -1277,6 +1332,7 @@ function boot(): void {
   };
   player.onPause = () => {
     drill.stopDrilling();
+    siegePanel.closeDialog();
     inventory.hide();
     interaction.enabled = !player.riding;
     menu.show("main");
@@ -1307,6 +1363,10 @@ function boot(): void {
   // Android's back button: close what's open, then pause; only from the
   // menu does it leave the app (the shell sends it to the background).
   window.__nativeBack = () => {
+    if (siegePanel.isDialogOpen) {
+      dismissSiegeDialog();
+      return true;
+    }
     if (inventory.isOpen) {
       setInventory(false);
       return true;
@@ -1338,6 +1398,20 @@ function boot(): void {
 
   window.addEventListener("keydown", (e) => {
     if (e.repeat) return;
+    if (siegePanel.isDialogOpen) {
+      if (siegePanel.isArmoryOpen && e.code === "KeyU") {
+        e.preventDefault();
+        dismissSiegeDialog();
+      } else if (siegePanel.isResultOpen && e.code === "KeyN") {
+        e.preventDefault();
+        startSiege();
+      }
+      return;
+    }
+    if (e.code === "KeyU" && openSiegeArmory()) {
+      e.preventDefault();
+      return;
+    }
     if (player.isActive && !player.isUiOpen && !inventory.isOpen && player.currentMount === drill) {
       if (e.code === "KeyT") {
         drill.cycleSize();
@@ -1356,7 +1430,12 @@ function boot(): void {
     }
     // A desktop pointer-lock player can open the mini-game panel with M.
     // F is reserved for flying in PlayerController; G fires event arrows.
-    if (e.code === "KeyM" && player.isActive && !inventory.isOpen && mode === "creative") {
+    if (
+      (e.code === "KeyM" || e.key.toLowerCase() === "m") &&
+      player.isActive &&
+      !inventory.isOpen &&
+      mode === "creative"
+    ) {
       e.preventDefault();
       if (player.isUiOpen) player.closeUi();
       else {
@@ -1549,6 +1628,15 @@ function boot(): void {
       discoveries: () => journal.toJSON().found,
       digging: () => interaction.digProgress?.fraction ?? 0,
       siege: () => siege?.report ?? null,
+      advanceSiege: (seconds, defend = false) => {
+        const clock = performance.now() / 1000;
+        const duration = Math.min(seconds, 240);
+        for (let elapsed = 0; elapsed < duration && !siegePanel.isDialogOpen; elapsed += 0.1) {
+          updateSiege(0.1);
+          const enemy = defend ? siege?.zombies[0] : undefined;
+          if (enemy) siege?.melee(enemy, attackDamage(COPPER_SWORD), clock + elapsed);
+        }
+      },
       settings: () => ({ ...settings.values }),
       setWeather: (overcast, amount = 0) => {
         forcedWeather = overcast === null ? null : { overcast, rain: amount };
@@ -1590,7 +1678,7 @@ function boot(): void {
     // trade resolution for a fluid frame rate on weaker (mobile) hardware.
     webgl?.tickAdaptive(frameDelta);
 
-    const controlsVisible = player.isActive && !inventory.isOpen;
+    const controlsVisible = player.isActive && !inventory.isOpen && !siegePanel.isDialogOpen;
     if (touchControls && controlsVisible !== touchVisible) {
       touchVisible = controlsVisible;
       touchControls.setVisible(touchVisible);
@@ -1604,10 +1692,11 @@ function boot(): void {
     }
     if (pad) {
       if (pad.pause) {
-        if (player.isActive) player.releaseControl();
+        if (siegePanel.isDialogOpen) dismissSiegeDialog();
+        else if (player.isActive) player.releaseControl();
         else player.requestControl();
       }
-      if (player.isActive) {
+      if (player.isActive && !siegePanel.isDialogOpen) {
         if (pad.inventory) setInventory(!inventory.isOpen);
         if (!inventory.isOpen) {
           // Only take over movement while the pad is actually in use, so
@@ -1747,17 +1836,7 @@ function boot(): void {
 
     const adventure = mode === "adventure";
     const night = timeIsNight(clock);
-    const beforeSiegeUpdate = siege?.report;
-    if (player.isActive && !inventory.isOpen && !document.hidden) siege?.update(dt);
-    if (siege && fortress && beforeSiegeUpdate) {
-      const report = siege.report;
-      for (const breach of gateBreaches(beforeSiegeUpdate, report, t.locale === "fr")) {
-        const { x, y, z } = siegeGateCenter(fortress, breach.id);
-        sound.breakBlock(BlockId.PLANKS);
-        particles?.burst(x, y, z, BlockId.WOOD);
-        hud.announce(breach.text);
-      }
-    }
+    updateSiege(dt);
     syncGateVisuals();
     if (siege?.active) drill.stopDrilling();
     const nearbySiege =
@@ -1766,17 +1845,13 @@ function boot(): void {
           Math.hypot(player.position.x - enemy.position.x, player.position.z - enemy.position.z) <
           68,
       ) ?? [];
-    const distanceToFortress = fortress
-      ? Math.hypot(
-          player.position.x - (fortress.x + FORTRESS_CENTER),
-          player.position.z - (fortress.z + FORTRESS_CENTER),
-        )
-      : Infinity;
+    const nearby = isNearFortress();
     siegePanel.update({
       creative: mode === "creative",
       playing: player.isActive && !inventory.isOpen,
       hasFortress: fortress !== null,
-      nearby: distanceToFortress < 72,
+      nearby,
+      canUseControls: nearby && !player.riding,
       report: siege?.report ?? null,
     });
     const wildlifeEvent = wildlife.update(

@@ -230,6 +230,7 @@ export class PlayerController {
     });
 
     document.addEventListener("keydown", (e) => {
+      if (this.uiOpen) return;
       if (e.code === "Escape" && this.controlMode === "drag") {
         this.enterMode("idle");
         return;
