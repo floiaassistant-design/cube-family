@@ -15,6 +15,7 @@ PC et mobile, plutôt que de maintenir des versions du gameplay divergentes.
   la logique métier des nouveautés.
 - `src/world/world-registry.ts` : liste locale des mondes nommés, découverte non destructive des anciennes sauvegardes, création à graine unique, renommage et suppression explicite hors monde actif. Les fichiers player/edits/forteresse restent identifiés par graine ; les mondes en ligne exigent un stockage serveur distinct.
 - `src/world/world-transfer.ts` : export JSON local et import contrôlé des sauvegardes de joueur, modifications du terrain et forteresse ; refuse les graines occupées et limite la taille des fichiers. Aucun envoi réseau.
+- `src/world/save-storage.ts` : signale les erreurs des sauvegardes en jeu, retente les écritures interrompues et protège les clés illisibles contre la réécriture automatique. `src/ui/save-warning.ts` affiche la cause en français ou en anglais. L’export du monde en cours exige que les données exportées soient à jour.
 - `src/world/` : génération, blocs, chunks, sauvegardes et formats stables.
 - `src/player/` et `src/input/` : déplacements, physiques et commandes.
 - `src/game/` : règles des créatures, montures, équipement, recettes et combats.

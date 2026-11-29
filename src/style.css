@@ -275,6 +275,30 @@ canvas {
   transform: translate(-50%, 0);
 }
 
+#world-save-warning {
+  position: fixed;
+  z-index: 30;
+  top: max(8px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(34rem, 86vw);
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid #e9ab63;
+  border-radius: 8px;
+  background: #24170c;
+  color: #fff2df;
+  font-size: 0.875rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+#overlay.hidden ~ #world-save-warning {
+  top: auto;
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 120px);
+}
+
 #fps {
   position: fixed;
   top: max(8px, env(safe-area-inset-top));

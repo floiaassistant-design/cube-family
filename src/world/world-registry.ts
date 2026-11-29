@@ -1,4 +1,5 @@
 import type { KeyValueStorage } from "./edit-store";
+import { readSave, type WorldSaveStorage } from "./save-storage";
 
 /** Metadata only: legacy player, block and fortress saves remain keyed by seed. */
 export const WORLD_REGISTRY_KEY = "cube-family:world-registry:v1";
@@ -24,6 +25,12 @@ interface IndexedStorage extends KeyValueStorage {
   readonly length?: number;
   key?(index: number): string | null;
   removeItem?(key: string): void;
+}
+
+interface WorldRegistryOptions {
+  readonly now?: () => number;
+  readonly random?: () => number;
+  readonly monitored?: WorldSaveStorage;
 }
 
 export function isWorldSeed(value: number): boolean {
@@ -67,15 +74,13 @@ export class WorldRegistry {
   private readonly storage: IndexedStorage | null;
   private readonly now: () => number;
   private readonly random: () => number;
+  private readonly monitored: WorldSaveStorage | undefined;
 
-  constructor(
-    storage: IndexedStorage | null,
-    now: () => number = Date.now,
-    random: () => number = Math.random,
-  ) {
+  constructor(storage: IndexedStorage | null, options: WorldRegistryOptions = {}) {
     this.storage = storage;
-    this.now = now;
-    this.random = random;
+    this.now = options.now ?? Date.now;
+    this.random = options.random ?? Math.random;
+    this.monitored = options.monitored;
     this.load();
     this.discoverExistingSaves();
   }
@@ -91,20 +96,18 @@ export class WorldRegistry {
   }
 
   private load(): void {
-    try {
-      const raw = this.storage?.getItem(WORLD_REGISTRY_KEY);
-      if (!raw) return;
-      const data: unknown = JSON.parse(raw);
-      if (!data || typeof data !== "object" || Array.isArray(data)) return;
+    readSave(this.monitored ?? this.storage, WORLD_REGISTRY_KEY, (data) => {
+      if (!data || typeof data !== "object" || Array.isArray(data)) return null;
       const parsed = data as { version?: unknown; worlds?: unknown };
-      if (parsed.version !== 1 || !Array.isArray(parsed.worlds)) return;
+      if (parsed.version !== 1 || !Array.isArray(parsed.worlds)) return null;
+      let valid = true;
       for (const value of parsed.worlds.slice(0, WORLD_LIMIT)) {
         const entry = readEntry(value);
         if (entry) this.worlds.set(entry.seed, entry);
+        else valid = false;
       }
-    } catch {
-      // Damaged metadata must never hide or modify legacy saves.
-    }
+      return valid ? true : null;
+    });
   }
 
   private discoverExistingSaves(): void {
@@ -126,16 +129,19 @@ export class WorldRegistry {
     } catch {
       // Storage enumeration may be blocked by privacy settings.
     }
-    if (added) this.persist();
+    if (added) this.persist(true);
   }
 
-  private persist(): boolean {
+  private persist(retry = false): boolean {
     try {
       if (!this.storage) return false;
-      this.storage.setItem(
-        WORLD_REGISTRY_KEY,
-        JSON.stringify({ version: 1, worlds: [...this.worlds.values()] }),
-      );
+      const contents = JSON.stringify({ version: 1, worlds: [...this.worlds.values()] });
+      if (this.monitored) {
+        return retry
+          ? this.monitored.setItem(WORLD_REGISTRY_KEY, contents)
+          : this.monitored.writeNow(WORLD_REGISTRY_KEY, contents);
+      }
+      this.storage.setItem(WORLD_REGISTRY_KEY, contents);
       return true;
     } catch {
       return false;
@@ -157,14 +163,14 @@ export class WorldRegistry {
     if (!isWorldSeed(seed)) return;
     const previous = this.worlds.get(seed) ?? this.fallback(seed);
     this.worlds.set(seed, { ...previous, mode, lastPlayed: this.now() });
-    this.persist();
+    this.persist(true);
   }
 
   setMode(seed: number, mode: WorldMode): void {
     const previous = this.worlds.get(seed);
     if (!previous) return;
     this.worlds.set(seed, { ...previous, mode });
-    this.persist();
+    this.persist(true);
   }
 
   private seedOccupied(seed: number): boolean {

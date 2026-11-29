@@ -1,7 +1,7 @@
 import { FortressStore } from "../game/siege/fortress-store";
 import { BLOCKS } from "./blocks";
 import { CHUNK_HEIGHT, CHUNK_SIZE } from "./coords";
-import type { KeyValueStorage } from "./edit-store";
+import { EditStore, type KeyValueStorage } from "./edit-store";
 import { loadPlayerSave, playerSaveKey } from "./player-save";
 import { isWorldSeed, type WorldEntry, type WorldMode, WorldRegistry } from "./world-registry";
 
@@ -9,8 +9,8 @@ export const MAX_WORLD_FILE_BYTES = 6_000_000;
 const MAX_EDIT_CELLS = 200_000;
 const SAVE_KEYS = {
   player: playerSaveKey,
-  edits: (seed: number): string => `voxel-world:edits:v2:${seed.toString()}`,
-  fortress: (seed: number): string => `voxel-world:fortress:v1:${seed.toString()}`,
+  edits: (seed: number) => EditStore.storageKey(seed),
+  fortress: (seed: number) => FortressStore.storageKey(seed),
 } as const;
 
 type SaveKind = keyof typeof SAVE_KEYS;
