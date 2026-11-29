@@ -73,6 +73,19 @@
       "notes": "Bouclier léger proposé pour bloquer quelques attaques. Défense intégrée lorsque le bouclier est tenu dans le jeu."
     },
     {
+      "id": "siege-bow",
+      "name": "Arc de siège",
+      "kind": "weapon",
+      "status": "integrated_in_code",
+      "asset_id": null,
+      "source_files": [
+        "src/game/siege/arrows.ts",
+        "src/render/siege-bow-view.ts",
+        "src/render/siege-arrow-view.ts"
+      ],
+      "notes": "Équipement temporaire de la Forteresse, avec tension de la corde, flèche visible, impact et recul. Le tir utilise G ou le bouton Tirer. Aucun ajout dans les sauvegardes ou l’inventaire général."
+    },
+    {
       "id": "flying-drill",
       "name": "Foreuse volante",
       "kind": "vehicle",

@@ -41,9 +41,24 @@ armes de siège et les ressources de la partie dans le même monde.
 
 ## Implémentation modulaire
 
+Pendant un assaut, l’arc s’affiche en première personne. **G** ou **Tirer**
+lance une brève animation de tension, puis la flèche traverse le décor.
+Les murs arrêtent le tir. Un zombie qui survit à l’impact recule légèrement
+quand le sol le permet et garde jusqu’à trois flèches plantées. Les coups
+de mêlée montrent temporairement l’épée.
+
+Le défenseur commence avec **20 PV** et en récupère jusqu’à quatre entre les
+vagues. Les zombies proches peuvent le frapper s’ils le voient. Les coureurs
+et certains zombies quittent le rang pour le poursuivre à courte portée.
+Si le défenseur perd tous ses PV, le bilan indique le motif et **Rejouer**
+rétablit ses PV dans le même monde.
+
 - `src/game/siege/armory.ts` : monnaie, prix, progression et transactions.
 - `src/game/siege/session.ts` : attribution des récompenses, autorisation
   selon la phase, dégâts et cadence réellement améliorés.
+- `src/game/siege/arrows.ts` et `defender-combat.ts` : trajectoires, flèches plantées,
+  recul et attaques sur le défenseur.
+- `src/render/siege-bow-view.ts` et `siege-arrow-view.ts` : arc animé et flèches visibles.
 - `src/ui/siege-armory-panel.ts` : boutons localisés et accessibilité.
 - `src/ui/siege-panel.ts` et `src/ui/siege-briefing.ts` : phases, compte à rebours, ligne de repli et résumé.
 - `src/ui/siege-result-panel.ts` : bilan et boutons de fin de partie.

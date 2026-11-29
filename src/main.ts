@@ -19,6 +19,7 @@ import { fortressVisit } from "./game/siege/ravine-layout";
 import { findFortressSite, FortressStore } from "./game/siege/fortress-store";
 import { SiegeGateOverlay } from "./game/siege/gate-overlay";
 import type { ArmoryPurchase } from "./game/siege/armory";
+import type { SiegeArena } from "./game/siege/defender-combat";
 import {
   isSiegeShopPhase,
   SiegeController,
@@ -61,6 +62,8 @@ import { environmentAt } from "./render/environment";
 import { HeldBlock } from "./render/held-block";
 import { renderEquipmentIcon } from "./render/mining-pick-art";
 import { Particles } from "./render/particles";
+import { SiegeArrowView } from "./render/siege-arrow-view";
+import { SiegeBowView } from "./render/siege-bow-view";
 import { Rain } from "./render/rain";
 import { QUALITY_PROFILES, WorldRenderer } from "./render/renderer";
 import { DAY_LENGTH_SECONDS, STARTUP_PHASE, SUNSET_PHASE, skyStateAt } from "./render/sky";
@@ -166,6 +169,14 @@ declare global {
       /** Stages a test scene; pass record to persist the staged edit. */
       setBlock: (x: number, y: number, z: number, id: number, record?: boolean) => void;
       siege: () => SiegeReport | null;
+      siegeFight: () => {
+        bowVisible: boolean;
+        draw: number;
+        release: number;
+        flying: number;
+        rendered: number;
+        enemy: { position: Vec3; health: number; stuck: number; flinch: number } | null;
+      };
       advanceSiege: (seconds: number, defend?: boolean) => void;
     };
   }
@@ -571,6 +582,30 @@ function boot(): void {
   );
   wildlife.spawnStarterCat(player.position, player.pose().yaw);
   const creatureView = new CreatureView(app, camera, clearSight, webgl?.scene ?? null);
+  const siegeBow = new SiegeBowView(app, camera, webgl !== null);
+  const siegeArrows = new SiegeArrowView(app, camera, webgl?.scene ?? null, clearSight);
+  const siegeArena: SiegeArena = {
+    get defender() {
+      return player.position;
+    },
+    stand: (x, z, y) => {
+      const floor = standNear(x, z, y, true);
+      if (floor === null) return null;
+      const body = aabbFromFeetPosition({ x, y: floor, z }, 0.62, 1.8);
+      return aabbIntersectsSolid(body, (bx, by, bz) => isSolid(world.getBlock(bx, by, bz)))
+        ? null
+        : floor;
+    },
+    clear: clearSight,
+    wallDistance: (origin, direction, range) =>
+      raycastVoxels(origin, direction, range, (x, y, z) => isSolid(world.getBlock(x, y, z)))
+        ?.distance ?? null,
+    arrowSound: (event) => {
+      sound.siegeArrow(event);
+    },
+  };
+  let siegeSwordUntil = 0;
+  let siegeHurtTime = 0;
   let nearbyCreatures: Creature[] = [];
   const forward = new THREE.Vector3();
   const sight = new THREE.Vector3();
@@ -844,6 +879,7 @@ function boot(): void {
           performance.now() / 1000,
         )
       ) {
+        siegeSwordUntil = performance.now() + 430;
         swingHand();
         sound.breakBlock(BlockId.STONE);
       }
@@ -1134,12 +1170,11 @@ function boot(): void {
     hud.announce(t.locale === "fr" ? "Forteresse construite." : "Fortress built.");
   };
   const shootSiege = (): void => {
-    if (!siege || !player.isActive || inventory.isOpen) return;
+    if (!siege || !player.isActive || inventory.isOpen || player.riding || siegePanel.isDialogOpen)
+      return;
     camera.updateMatrixWorld();
     camera.getWorldDirection(forward);
-    if (siege.shoot(camera.position, forward, performance.now() / 1000, clearSight)) {
-      sound.breakBlock(BlockId.WOOD);
-    }
+    if (siege.shoot(camera.position, forward, performance.now() / 1000)) siegeSwordUntil = 0;
   };
   const isNearFortress = (): boolean =>
     fortress !== null &&
@@ -1171,6 +1206,8 @@ function boot(): void {
       visitFortress();
     }
     siege.start();
+    siegeSwordUntil = 0;
+    siegeHurtTime = 0;
     syncGateVisuals();
     openSiegeArmory();
     hud.announce(
@@ -1216,8 +1253,13 @@ function boot(): void {
     )
       return;
     const before = siege.report;
-    siege.update(dt);
+    siege.update(dt, siegeArena);
     const report = siege.report;
+    if (report.defenderHealth < before.defenderHealth) {
+      siegeHurtTime = 0.26;
+      sound.siegeArrow("hit");
+      hud.announce(t.locale === "fr" ? "Un zombie t’a touché !" : "A zombie hit you!");
+    }
     for (const breach of gateBreaches(before, report, t.locale === "fr")) {
       const { x, y, z } = siegeGateCenter(fortress, breach.id);
       sound.breakBlock(BlockId.PLANKS);
@@ -1628,6 +1670,24 @@ function boot(): void {
       discoveries: () => journal.toJSON().found,
       digging: () => interaction.digProgress?.fraction ?? 0,
       siege: () => siege?.report ?? null,
+      siegeFight: () => {
+        const enemy = siege?.zombies[0];
+        return {
+          bowVisible: siegeBow.visible,
+          draw: siege?.bowPose.draw ?? 0,
+          release: siege?.bowPose.release ?? 0,
+          flying: siege?.flyingArrows.length ?? 0,
+          rendered: siegeArrows.visibleArrows,
+          enemy: enemy
+            ? {
+                position: { ...enemy.position },
+                health: enemy.health,
+                stuck: enemy.stuckArrows.length,
+                flinch: enemy.flinch,
+              }
+            : null,
+        };
+      },
       advanceSiege: (seconds, defend = false) => {
         const clock = performance.now() / 1000;
         const duration = Math.min(seconds, 240);
@@ -1837,6 +1897,8 @@ function boot(): void {
     const adventure = mode === "adventure";
     const night = timeIsNight(clock);
     updateSiege(dt);
+    siegeHurtTime = Math.max(0, siegeHurtTime - dt);
+    app.classList.toggle("siege-hurt", siegeHurtTime > 0);
     syncGateVisuals();
     if (siege?.active) drill.stopDrilling();
     const nearbySiege =
@@ -1846,13 +1908,14 @@ function boot(): void {
           68,
       ) ?? [];
     const nearby = isNearFortress();
+    const siegeState = siege?.report ?? null;
     siegePanel.update({
       creative: mode === "creative",
       playing: player.isActive && !inventory.isOpen,
       hasFortress: fortress !== null,
       nearby,
       canUseControls: nearby && !player.riding,
-      report: siege?.report ?? null,
+      report: siegeState,
     });
     const wildlifeEvent = wildlife.update(
       dt,
@@ -2009,6 +2072,14 @@ function boot(): void {
     });
 
     const handVisible = controlsVisible && !hudHidden && !player.riding;
+    const bowPose = siege?.bowPose;
+    const showSiegeBow = handVisible && siegeState?.phase === "wave" && time >= siegeSwordUntil;
+    siegeBow.update(
+      showSiegeBow,
+      bowPose?.draw ?? 0,
+      bowPose?.release ?? 0,
+      (siegeState?.armory.bowTier ?? 0) > 0,
+    );
     const heldItem =
       (siege?.active ? COPPER_SWORD : null) ??
       (mode === "adventure" && heldEquipment && bag.count(heldEquipment) > 0
@@ -2016,7 +2087,7 @@ function boot(): void {
         : null) ??
       hotbar.selectedBlock;
     if (cpuHand) {
-      const hideHand = !handVisible || (mode !== "adventure" && !siege?.active);
+      const hideHand = !handVisible || showSiegeBow || (mode !== "adventure" && !siege?.active);
       if (cpuHand.hidden !== hideHand) cpuHand.hidden = hideHand;
       if (!hideHand && cpuHeldItem !== heldItem) {
         const showEquipment = typeof heldItem === "string";
@@ -2034,6 +2105,7 @@ function boot(): void {
       dt,
       1 - 0.64 * Math.max(environment.night, caveFactor * 0.85),
     );
+    siegeArrows.render(siege?.flyingArrows ?? [], nearbySiege);
     const headlamp =
       pilotingDrill && drillPosition && drillLampEnabled
         ? drillHeadlamp(drillPosition, drill.yaw, drill.pitch, blocksDrillLight, lampDepth)
@@ -2050,7 +2122,7 @@ function boot(): void {
           environment.ambientSky[1] * open + environment.lightColor[1] * 0.45 * open + 0.15,
           environment.ambientSky[2] * open + environment.lightColor[2] * 0.45 * open + 0.13,
         ],
-        handVisible,
+        handVisible && !showSiegeBow,
       );
       particles?.update(
         dt,

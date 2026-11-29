@@ -221,6 +221,16 @@ export class SoundEngine {
     this.tone(150, 0.07, 0.16, "sine", 0.6);
   }
 
+  siegeArrow(event: "release" | "hit"): void {
+    if (event === "release") {
+      this.tone(366, 0.13, 0.11, "triangle", 0.37);
+      this.burst(VOICES.wood, 1.5, 0.32);
+    } else {
+      this.tone(175, 0.09, 0.13, "sine", 0.52);
+      this.burst(VOICES.soil, 1.2, 0.36);
+    }
+  }
+
   jump(): void {
     this.burst(VOICES.soil, 0.6, 0.22);
   }

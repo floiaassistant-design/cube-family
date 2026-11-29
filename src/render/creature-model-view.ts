@@ -205,6 +205,7 @@ export class CreatureModelView {
     const dz = z - pose.lastPosition.z;
     const moved = Math.hypot(dx, dz);
     if (creature.moving && moved > 0.002 && moved < 1.5) pose.yaw = Math.atan2(dx, dz);
+    if (creature.kind === "siege-zombie") pose.yaw = creature.facing;
     pose.lastPosition.set(x, y, z);
     const root = pose.model.root;
     if (root.position.distanceToSquared(pose.lastPosition) > 1)
@@ -216,6 +217,10 @@ export class CreatureModelView {
     }
     const turn = pose.yaw - root.rotation.y;
     root.rotation.y += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 12));
+    if (creature.kind === "siege-zombie") {
+      root.rotation.x =
+        -Math.sin(creature.flinch * 12) * (creature.variant === "boss" ? 0.08 : 0.22);
+    }
     pose.gait = THREE.MathUtils.damp(pose.gait, creature.moving ? 1 : 0, 14, dt);
     pose.model.pose(time, pose.phase, pose.gait, creature, dt);
     root.updateMatrixWorld();
