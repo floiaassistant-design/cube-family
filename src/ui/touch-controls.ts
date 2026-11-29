@@ -344,7 +344,7 @@ export class TouchControls {
       this.stickBase.style.display = "none";
       this.move = { forward: 0, right: 0, sprint: false };
       this.emit();
-    } else {
+    } else if (e.type === "pointerup") {
       const moved = Math.hypot(e.clientX - touch.startX, e.clientY - touch.startY);
       const elapsed = performance.now() - touch.startTime;
       if (moved <= TAP_MAX_MOVE && elapsed <= TAP_MAX_MS && this.handlers.isActive()) {
